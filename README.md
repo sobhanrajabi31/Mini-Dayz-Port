@@ -91,8 +91,10 @@ The signed APK will be generated at:
 android/build/outputs/apk/release/android-release.apk
 ```
 
-### Automated Build & Releases (GitHub Actions)
-Every push to `main` / `master` (or `hotfix/**`, or manual `workflow_dispatch`) automatically builds a signed Release APK via `.github/workflows/build-apk.yml`, dynamically reads `versionName` from `android/build.gradle`, publishes a Git tag + **GitHub Release** (`v<version>`) with the APK attached directly inside the release (plus changelog notes), and uploads a workflow artifact backup.
+### Automated Build & Release Flow (GitHub Actions)
+This project uses a two-stage **Pre-Release → Verified Release** pipeline via `.github/workflows/build-apk.yml`:
+1. **Test Pre-Release (`feat/**`, `stage/**`, `hotfix/**`):** Every push to a feature, stage, or hotfix branch builds a signed APK and publishes/updates a **`v<version>-test` Pre-Release** in GitHub Releases for on-device testing.
+2. **Verified Stable Release (`main` / `master`):** Once tested and approved on device, merging the branch into `main` publishes the official **`v<version>`** Tag + GitHub Release with the verified APK, automatically removes the temporary `v<version>-test` pre-release, and cleans up completed previous workflow runs & artifacts.
 
 ---
 

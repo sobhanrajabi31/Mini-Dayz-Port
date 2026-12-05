@@ -2,7 +2,7 @@ name: Build & Release MiniDayZ LibGDX APK
 
 on:
   push:
-    branches: [ main, master, 'hotfix/**' ]
+    branches: [ main, master, 'feat/**', 'hotfix/**', 'stage/**' ]
   workflow_dispatch:
 
 permissions:
@@ -27,26 +27,28 @@ jobs:
             echo "Failed to extract versionName from android/build.gradle"
             exit 1
           fi
-          SHORT_SHA=$(git rev-parse --short HEAD)
           BRANCH="${GITHUB_REF_NAME}"
-          if [[ "$BRANCH" == hotfix/* ]]; then
-            SLUG=$(echo "$BRANCH" | sed 's/[^a-zA-Z0-9._-]/-/g')
-            TAG="v${VERSION}-${SLUG}-${SHORT_SHA}"
-            APK_NAME="MiniDayZ_LibGDX_Port_${TAG}.apk"
-            PRERELEASE="true"
-            TITLE="Mini DAYZ Port ${TAG} (Hotfix)"
-          else
+          if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
             TAG="v${VERSION}"
             APK_NAME="MiniDayZ_LibGDX_Port_v${VERSION}.apk"
             PRERELEASE="false"
             TITLE="Mini DAYZ Native Port v${VERSION}"
+            CLEANUP_TEST_TAG="v${VERSION}-test"
+          else
+            TAG="v${VERSION}-test"
+            APK_NAME="MiniDayZ_LibGDX_Port_v${VERSION}-test.apk"
+            PRERELEASE="true"
+            TITLE="Mini DAYZ Port v${VERSION} (Test Pre-Release — ${BRANCH})"
+            CLEANUP_TEST_TAG=""
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "Detected Version=$VERSION Tag=$TAG PreRelease=$PRERELEASE"
+          echo "cleanup_test_tag=$CLEANUP_TEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "Detected Branch=$BRANCH Version=$VERSION Tag=$TAG PreRelease=$PRERELEASE"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -75,18 +77,31 @@ jobs:
           ls -lh dist/
 
           VERSION="${{ steps.meta.outputs.version }}"
+          PRERELEASE="${{ steps.meta.outputs.prerelease }}"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+
+          if [ "$PRERELEASE" = "true" ]; then
+            {
+              echo "> **Test Pre-Release** built from branch \`${BRANCH}\` (\`$(git rev-parse --short HEAD)\`)."
+              echo "> Once verified on device, this branch will be merged into \`main\` and promoted to stable release \`v${VERSION}\`."
+              echo ""
+            } > dist/release_notes.md
+          else
+            : > dist/release_notes.md
+          fi
+
           awk -v ver="$VERSION" '
             $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
             found && /^## \[/ { exit }
             found { print }
-          ' CHANGELOG.md > dist/release_notes.md || true
+          ' CHANGELOG.md >> dist/release_notes.md || true
 
-          if [ ! -s dist/release_notes.md ]; then
+          if ! grep -q "^## \\[" dist/release_notes.md; then
             {
               echo "## Mini DAYZ Native Port ${{ steps.meta.outputs.tag }}"
               echo ""
               echo "**Commit:** $(git log -1 --pretty='%s (%h)')"
-            } > dist/release_notes.md
+            } >> dist/release_notes.md
           fi
           echo "" >> dist/release_notes.md
           echo "---" >> dist/release_notes.md
@@ -97,7 +112,7 @@ jobs:
         with:
           name: MiniDayZ_LibGDX_Port_${{ steps.meta.outputs.tag }}_APK
           path: dist/${{ steps.meta.outputs.apk_name }}
-          retention-days: 30
+          retention-days: 7
 
       - name: Publish Tag & GitHub Release with APK
         env:
@@ -107,6 +122,7 @@ jobs:
           APK_PATH="dist/${{ steps.meta.outputs.apk_name }}"
           TITLE="${{ steps.meta.outputs.title }}"
           PRERELEASE="${{ steps.meta.outputs.prerelease }}"
+          CLEANUP_TEST_TAG="${{ steps.meta.outputs.cleanup_test_tag }}"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -128,6 +144,11 @@ jobs:
               --title "$TITLE" \
               --notes-file dist/release_notes.md \
               $FLAGS
+          fi
+
+          if [ -n "$CLEANUP_TEST_TAG" ] && gh release view "$CLEANUP_TEST_TAG" >/dev/null 2>&1; then
+            echo "Promoting complete — removing temporary pre-release $CLEANUP_TEST_TAG..."
+            gh release delete "$CLEANUP_TEST_TAG" --yes --cleanup-tag || true
           fi
 
       - name: Cleanup old workflow runs & artifacts
