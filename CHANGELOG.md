@@ -8,6 +8,14 @@ Versioning scheme:
 
 ---
 
+## [1.2.2] - 2026-12-06
+
+### Added
+- **Direct Ground-Ammo Loading (`Engine.handleGroundSubMenuTap`):** Dragging ammunition directly from the ground (`pickpile`) onto an equipped pistol (`load_pistol`) or primary firearm (`Use` / `Load`) now loads the weapon directly without requiring inventory pickup first, plays the reload/eject sound, updates the remaining stack on the ground (or destroys it when empty), and refreshes the ground loot pile immediately.
+- **Universal Non-Building Obstacle Depth Sorting (`Engine.syncObstacleDepth`):** Extended dynamic North/South depth sorting (`Buildings` vs `Buildings_bg`) across all non-building movement-blocking world obstacles — benches (`t306`), trash dumpsters (`t305`), concrete blocks (`t309`), sandbags (`t860`), barricades (`t560`), Hesco barriers (`t887`/`t888`), fences (`t310`, `t248`, `t249`), tents (`t390`, `t691`), campfires (`t253`), waterpumps (`t435`), berry bushes (`t287`), and static/drivable vehicles — so approaching from above naturally renders the obstacle in front of the player while standing below renders the player in front.
+
+---
+
 ## [1.2.1] - 2026-12-06
 
 ### Added

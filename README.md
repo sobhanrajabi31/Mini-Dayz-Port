@@ -2,7 +2,7 @@
 
 A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
 
-> **Current Release:** `Port v1.2.1` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+> **Current Release:** `Port v1.2.2` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
@@ -35,7 +35,7 @@ This repository uses semantic-style versioning tailored to the port roadmap:
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
 
-The active version (`Port v1.2.1`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+The active version (`Port v1.2.2`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -106,11 +106,12 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] Combat hitboxes, container sync, campfire/corpse animations & menu cleanup (`1.1.x`)
 - [x] **Stage 1 (`1.2.0`):** Complete Audio Parity — `Audio.Play` / `Audio.PlayAtObject` (menu music, campfire guitar, car doors/engines, bunker doors, radio, refuel/repair), `SetMuted` fix & stereo directional panning
 - [x] **Hotfix (`1.2.1`):** Wolf wall-LOS gating, outdoor NPC building-clearance spawning, iterative tree/vehicle overlap resolution, viewport-wide obstacle depth sorting & automated CI run/artifact cleanup
-- [ ] **Stage 2 (`1.2.2`):** HUD SpriteFont2 & Language Selector — Temperature (`gui_heat_text`) & Radiation (`gui_radiation_text`) renderers + interactive 8-language dropdown (`List`) in Settings + `ZMoveToObject`
-- [ ] **Stage 3 (`1.2.3`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
-- [ ] **Stage 4 (`1.2.4`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
-- [ ] **Stage 5 (`1.2.5`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
-- [ ] **Stage 6 (`1.2.6`):** Stability, Save/Load v4 & Performance Polish — Full particle/effect state persistence, TextBox/input cleanup, battery/frame-pacing tuning & final 100% vanilla parity verification
+- [x] **QoL & Visuals (`1.2.2`):** Direct ground-ammo loading onto pistols & rifles (`pickpile`) + universal non-building obstacle depth sorting (benches, dumpsters, blocks, barricades, fences, tents, vehicles)
+- [ ] **Stage 2 (`1.2.3`):** HUD SpriteFont2 & Language Selector — Temperature (`gui_heat_text`) & Radiation (`gui_radiation_text`) renderers + interactive 8-language dropdown (`List`) in Settings + `ZMoveToObject`
+- [ ] **Stage 3 (`1.2.4`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
+- [ ] **Stage 4 (`1.2.5`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
+- [ ] **Stage 5 (`1.2.6`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
+- [ ] **Stage 6 (`1.2.7`):** Stability, Save/Load v4 & Performance Polish — Full particle/effect state persistence, TextBox/input cleanup, battery/frame-pacing tuning & final 100% vanilla parity verification
 - [ ] **Stage 7+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1
 
 ---

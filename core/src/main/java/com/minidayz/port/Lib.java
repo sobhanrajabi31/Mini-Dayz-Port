@@ -1269,6 +1269,7 @@ public final class Lib {
         outGainPan[0] = Math.max(0.0, Math.min(1.0, atten));
         outGainPan[1] = Math.max(-1.0, Math.min(1.0, pan));
     }
+    void playSimpleSound(String name) { audioPlay(name, false, 0.0, "", null, 0, 0, false, 0); }
     private boolean isSoundMuted(Snd s) { return s.muted || (!s.tag.isEmpty() && mutedTags.contains(s.tag)); }
     private final double[] tmpAudioGP = new double[2];
     private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
