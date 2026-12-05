@@ -30,7 +30,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.1";
+    public static final String PORT_VERSION = "1.2.2";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
@@ -96,9 +96,14 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
-        boolean hitSubMenu = layout != null && layout.name.equals("Map") && !hits(data.types.get(283), sx, sy).isEmpty();
+        List<GameData.Inst> subHits = (layout != null && layout.name.equals("Map")) ? hits(data.types.get(283), sx, sy) : null;
+        boolean hitSubMenu = subHits != null && !subHits.isEmpty();
         floatStickDown(id, sx, sy);
         if (!hitSubMenu) lib.dragDown(id, sx, sy);
+        if (hitSubMenu && handleGroundSubMenuTap(subHits)) {
+            t.tap = false;
+            return;
+        }
         fire(typeOfPlugin(11), "Touch.cnds.OnTouchObject", null, (double) id);
         if (hitSubMenu) t.tap = false; // prevent finger-up tap from re-opening an empty sub_menu_title on the slot underneath
         int mt = typeOfPlugin(Lib.PL_MOUSE);
@@ -495,9 +500,67 @@ public final class Engine {
     private static final double[] TREE_TRUNK_OFF = { 39.0, 40.0, 38.0, 52.0, 50.0, 47.0 };
     private static final int[] BUILDING_ROOF_TYPES = { 298, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 423, 424, 508, 568, 649 };
     private static final int[] CAR_WRECK_TYPES = { 181, 203, 204, 205, 228, 229, 230, 237, 251, 263, 434, 476, 477, 478, 479, 480, 568, 692, 806, 812, 857, 858, 859 };
+    /** All non-building movement-blocking world obstacles that depth-sort dynamically in front of / behind the player. */
+    private static final int[] DEPTH_OBSTACLE_TYPES = {
+        // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents, bushes
+        306, 305, 309, 860, 560, 887, 888, 435, 253, 862, 390, 691, 287, 694, 797, 861, 863,
+        // Fences (park fence, horizontal fence, vertical fence)
+        310, 248, 249,
+        // Static cars, wrecked vehicles, crash sites, drivable vehicle bodies
+        181, 203, 204, 205, 228, 229, 230, 237, 251, 263, 434, 476, 477, 478, 479, 480,
+        689, 690, 692, 693, 699, 702, 776, 788, 789, 805, 813, 857, 858, 859, 201
+    };
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 36, 64, 96, 132, 172, 216 };
     private double lastTreeSweepTime = -10.0;
+
+    /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
+    private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {
+        GameData.Inst btn = subHits.get(0);
+        if (btn == null || btn.dead || btn.vars == null || btn.vars.length < 2) return false;
+        String act = Values.str(btn.vars[0]);
+        if (!"load_pistol".equals(act) && !"Use".equals(act)) return false;
+        int slotUid = (int) Values.num(btn.vars[1]);
+        GameData.Inst slot = byUid(slotUid);
+        if (slot == null || slot.dead || slot.type.index != 6 || slot.vars == null || slot.vars.length <= 18) return false;
+        if (!"pickpile".equals(Values.str(slot.vars[0]))) return false;
+        double count = Values.num(slot.vars[18]);
+        Object ret;
+        if ("load_pistol".equals(act)) {
+            Object targetArg = btn.vars.length > 2 ? btn.vars[2] : (Object) 0.0;
+            callFunction("Charge_pistol", count, targetArg);
+            ret = getLastReturnValue();
+            lib.playSimpleSound("eject");
+        } else {
+            callFunction("item_activate", (double) slot.frame, (double) ((int) count));
+            ret = getLastReturnValue();
+        }
+        int gid = (int) Values.num(slot.vars[17]);
+        GameData.Inst gItem = byUid(gid);
+        if (gItem != null && !gItem.dead) {
+            GameData.Type fam912 = data.types.size() > 912 ? data.types.get(912) : null;
+            Integer famOff = fam912 != null ? gItem.type.famVarOff.get(fam912) : null;
+            int vIdx = (famOff != null ? famOff : 0) + 1;
+            if ("zero".equals(Values.str(ret))) {
+                if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = 0.0;
+            } else if (Values.num(ret) > 0) {
+                if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = Values.num(ret);
+            } else {
+                destroy(gItem);
+            }
+        }
+        callFunction("Hide_sub_menu");
+        clearDeathRow();
+        callFunction("checkpile");
+        return true;
+    }
+    private static boolean isSortableObstacleLayer(GameData.Layer ly, GameData.Layer fg, GameData.Layer bg) {
+        if (ly == fg || ly == bg) return true;
+        String n = ly.name;
+        return n.equalsIgnoreCase("Trees") || n.equalsIgnoreCase("items_on_ground")
+                || n.equalsIgnoreCase("Buildings_base") || n.equalsIgnoreCase("static_cars")
+                || n.equalsIgnoreCase("vehicles");
+    }
 
     private static boolean isOutdoorNpcType(int ti) {
         return ti == 243 || ti == 540 || ti == 522 || ti == 549 || ti == 827
@@ -690,6 +753,25 @@ public final class Engine {
                 GameData.Layer want = pb.y > trunkY ? bg : fg;
                 if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer.name.equalsIgnoreCase("Trees"))) {
                     tr.layer.insts.remove(tr); want.insts.add(tr); tr.layer = want;
+                }
+            }
+        }
+        // All other non-building movement-blocking world obstacles (benches, dumpsters, blocks, sandbags, barricades, fences, cars, tents, campfires, waterpumps, etc.)
+        for (int ti = 0; ti < DEPTH_OBSTACLE_TYPES.length; ti++) {
+            int tid = DEPTH_OBSTACLE_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> olist = data.types.get(tid).live;
+            for (int k = 0, n = olist.size(); k < n; k++) {
+                GameData.Inst ob = olist.get(k);
+                if (ob.dead || !ob.visible || ob.layer == null || ob.y < -400) continue;
+                double ah = Math.abs(ob.h);
+                if (ah <= 2.0) continue;
+                if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
+                double bot = ob.y + (1.0 - ob.hy) * ah;
+                double baseY = bot - Math.min(12.0, ah * 0.30);
+                GameData.Layer want = pb.y > baseY ? bg : fg;
+                if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
+                    ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
             }
         }

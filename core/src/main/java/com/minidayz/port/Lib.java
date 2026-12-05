@@ -1269,6 +1269,7 @@ public final class Lib {
         outGainPan[0] = Math.max(0.0, Math.min(1.0, atten));
         outGainPan[1] = Math.max(-1.0, Math.min(1.0, pan));
     }
+    void playSimpleSound(String name) { audioPlay(name, false, 0.0, "", null, 0, 0, false, 0); }
     private boolean isSoundMuted(Snd s) { return s.muted || (!s.tag.isEmpty() && mutedTags.contains(s.tag)); }
     private final double[] tmpAudioGP = new double[2];
     private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
@@ -1387,12 +1388,12 @@ public final class Lib {
             if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
             if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
             if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
-            // t310 vertical park/basketball-court fence: trim 20px of top-rail air so corners flush with horizontal fence base
-            if (i.frame == 13) return new double[]{i.x - 4, i.y - 4, i.x + 4, i.y - 4, i.x + 4, i.y + 28, i.x - 4, i.y + 28};
+            // t310 vertical park/basketball-court fence: full 54px vertical span (y-24..y+30) seals 49px stacked segments with zero walkable gap
+            if (i.frame == 13) return new double[]{i.x - 4, i.y - 24, i.x + 4, i.y - 24, i.x + 4, i.y + 30, i.x - 4, i.y + 30};
         }
-        // t249 vertical chainlink fence: close 4px corner pocket against t248 horizontal fence without protruding above it
+        // t249 vertical chainlink fence: 76px vertical span (y-26..y+50) seals 68px stacked segments and corner pockets cleanly
         if (i.type.index == 339 && i.frame == 7 && i.angle == 0) {
-            return new double[]{i.x - 12, i.y - 22, i.x - 3, i.y - 22, i.x - 3, i.y + 48, i.x - 12, i.y + 48};
+            return new double[]{i.x - 12, i.y - 26, i.x - 3, i.y - 26, i.x - 3, i.y + 50, i.x - 12, i.y + 50};
         }
         // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
         int ti = i.type.index;
