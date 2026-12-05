@@ -1032,6 +1032,22 @@ public final class Lib {
         }
         return p;
     }
+    private List<GameData.Type> defaultAnimalLosObs;
+    /** Wolves (t468) and dogs (t894) must have unobstructed LineOfSight to acquire or track a Turret target through walls. */
+    private boolean turretHasLOS(GameData.Inst in, GameData.Inst target) {
+        int ti = in.type.index;
+        if (ti != 468 && ti != 894) return true;
+        List<GameData.Type> obs = losObstacles.get(ti + "|LineOfSight");
+        if (obs == null || obs.isEmpty()) {
+            if (defaultAnimalLosObs == null) {
+                defaultAnimalLosObs = new ArrayList<GameData.Type>(2);
+                if (e.data.types.size() > 927) defaultAnimalLosObs.add(e.data.types.get(927));
+                if (e.data.types.size() > 339) defaultAnimalLosObs.add(e.data.types.get(339));
+            }
+            obs = defaultAnimalLosObs;
+        }
+        return hasClearRay(in.x, in.y, target.x, target.y, in, target, 1, obs);
+    }
     private void turretTick(GameData.Inst in, String name, double dt) {
         if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
         double[] st = turretState(in, name);
@@ -1042,7 +1058,7 @@ public final class Lib {
         }
         double range = st[0], r2 = range * range;
         GameData.Inst cur = st[9] >= 0 ? e.byUid((int) st[9]) : null;
-        if (cur != null && (cur.dead || (cur.x - in.x) * (cur.x - in.x) + (cur.y - in.y) * (cur.y - in.y) > r2)) {
+        if (cur != null && (cur.dead || (cur.x - in.x) * (cur.x - in.x) + (cur.y - in.y) * (cur.y - in.y) > r2 || !turretHasLOS(in, cur))) {
             cur = null; st[9] = -1; st[13] = 0;
         }
         List<GameData.Type> tlist = turretTargets.get(in.type.index + "|" + name);
@@ -1058,6 +1074,7 @@ public final class Lib {
                     if (cand.dead || cand == in) continue;
                     double dx = cand.x - in.x, dy = cand.y - in.y, d2 = dx * dx + dy * dy;
                     if (d2 > r2) continue;
+                    if (!turretHasLOS(in, cand)) continue;
                     if (!nearestMode) { best = cand; break outer; }
                     if (d2 < bestD2) { bestD2 = d2; best = cand; }
                 }
@@ -1575,6 +1592,46 @@ public final class Lib {
             GameData.Inst tm = solidTilemaps.get(k);
             if (tm.dead || tm == in || !tm.collisionsEnabled) continue;
             if (tilemapHit(in, tm, mine)) return true;
+        }
+        return false;
+    }
+    /** Fast spatial-grid check: true if the square [x-r..x+r] x [y-r..y+r] overlaps any enabled solid sprite or solid tile (excluding ignore). */
+    boolean isPointInSolid(double x, double y, double r) { return isPointInSolid(x, y, r, null); }
+    boolean isPointInSolid(double x, double y, double r, GameData.Inst ignore) {
+        ensureSolidGrid();
+        double minx = x - r, maxx = x + r, miny = y - r, maxy = y + r;
+        double[] box = { minx, miny, maxx, miny, maxx, maxy, minx, maxy };
+        int stamp = ++solidStamp;
+        int c0x = (int) Math.floor(minx / SOLID_CELL), c1x = (int) Math.floor(maxx / SOLID_CELL);
+        int c0y = (int) Math.floor(miny / SOLID_CELL), c1y = (int) Math.floor(maxy / SOLID_CELL);
+        for (int cy = c0y; cy <= c1y; cy++) {
+            for (int cx = c0x; cx <= c1x; cx++) {
+                List<SolidEntry> bucket = solidCells.get(cellKey(cx, cy));
+                if (bucket == null) continue;
+                for (int k = 0, n = bucket.size(); k < n; k++) {
+                    SolidEntry ent = bucket.get(k);
+                    GameData.Inst s = ent.in;
+                    if (s == ignore || s.dead || !s.collisionsEnabled || s.y < -400) continue;
+                    if (maxx <= ent.minX || ent.maxX <= minx || maxy <= ent.minY || ent.maxY <= miny) continue;
+                    Integer prev = solidSeen.put(s, stamp);
+                    if (prev != null && prev == stamp) continue;
+                    if (!isSolidEnabled(s)) continue;
+                    if (polyOverlap(box, ent.poly)) return true;
+                }
+            }
+        }
+        for (int k = 0, n = solidTilemaps.size(); k < n; k++) {
+            GameData.Inst tm = solidTilemaps.get(k);
+            if (tm.dead || !tm.collisionsEnabled || tm.tiles == null || tm.tileW <= 0 || tm.tileH <= 0) continue;
+            if (maxx <= tm.x || minx >= tm.x + tm.w || maxy <= tm.y || miny >= tm.y + tm.h) continue;
+            int tx0 = Math.max(0, (int) Math.floor((minx - tm.x) / tm.tileW));
+            int tx1 = Math.min(tm.mapW - 1, (int) Math.floor((maxx - tm.x) / tm.tileW));
+            int ty0 = Math.max(0, (int) Math.floor((miny - tm.y) / tm.tileH));
+            int ty1 = Math.min(tm.mapH - 1, (int) Math.floor((maxy - tm.y) / tm.tileH));
+            for (int ty = ty0; ty <= ty1; ty++) for (int tx = tx0; tx <= tx1; tx++) {
+                double[] tp = tilePoly(tm, tx, ty);
+                if (tp != null && polyOverlap(box, tp)) return true;
+            }
         }
         return false;
     }
