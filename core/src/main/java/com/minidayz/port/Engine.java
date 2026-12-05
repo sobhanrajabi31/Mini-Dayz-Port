@@ -1,0 +1,1406 @@
+package com.minidayz.port;
+
+import com.minidayz.port.EventModel.*;
+import java.util.*;
+
+/**
+ * Executes the exported Construct 2 event sheets (phase 3).
+ * Semantics follow the original runtime: selected-object lists (SOL) that conditions narrow and sub-events inherit,
+ * triggers, "else", "wait", functions and a death row that is emptied after every top-level event.
+ */
+public final class Engine {
+    public final GameData data; public final EventModel ev; public final String[] fn;
+    public GameData.Layout layout;
+    public double scrollX, scrollY, time, dt; public int tickCount;
+    public double viewW, viewH;                       // visible area in layout units
+    public final Map<String, Object> globals = new HashMap<String, Object>();
+    public final Map<String, Integer> missing = new TreeMap<String, Integer>();   // functions the engine does not know yet
+    public final List<String> trace = new ArrayList<String>();
+    public final Lib lib = new Lib(this);
+    /** Read-only access to the bundled game files (set by the host app). */
+    public interface Assets { String readText(String path); }
+    public Assets assets;
+    public Runnable onExit;
+    public void requestExit() { if (onExit != null) onExit.run(); }
+    public void backButton() { fire(typeOfPlugin(Lib.PL_BROWSER), "Browser.cnds.OnBackButton", null); }
+    public void pageVisibility(boolean visible) { fire(typeOfPlugin(Lib.PL_BROWSER), visible ? "Browser.cnds.OnPageVisible" : "Browser.cnds.OnPageHidden", null); }
+    final List<Object[]> queued = new ArrayList<Object[]>();         // triggers delivered at the start of the next tick
+    final Deque<Loop> loops = new ArrayDeque<Loop>();
+    /** A looping condition (Repeat, For, ForEach, While, XML ForEach...). */
+    public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
+
+    /** Port build revision displayed on the Main Menu (incremented with every update). */
+    public static final String PORT_VERSION = "1.1.5";
+    public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
+    private GameData.Inst menuCreditInst;
+    public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
+    final List<GameData.Type> tickTypes = new ArrayList<GameData.Type>(), pinTypes = new ArrayList<GameData.Type>(), animTypes = new ArrayList<GameData.Type>();
+    final List<GameData.Type> dragTypes = new ArrayList<GameData.Type>();
+    final List<Object[]> scrollTypes = new ArrayList<Object[]>();                 // {type, behaviour name}
+    final Map<Integer, GameData.Inst> uidMap = new HashMap<Integer, GameData.Inst>();
+    final Map<String, String> lowerCache = new HashMap<String, String>();
+    String lower(String x) { String r = lowerCache.get(x); if (r == null) { r = x.toLowerCase(); lowerCache.put(x, r); } return r; }
+    final Map<String, Sheet> sheets = new HashMap<String, Sheet>();
+    final List<Sheet> active = new ArrayList<Sheet>();
+    final Map<String, List<Trig>> triggers = new HashMap<String, List<Trig>>();
+    private final Map<String, List<Trig>> fnIndex = new HashMap<String, List<Trig>>();
+    final Deque<Map<String, Object>> scopes = new ArrayDeque<Map<String, Object>>();
+    final List<Wait> waits = new ArrayList<Wait>();
+    final List<GameData.Inst> deathRow = new ArrayList<GameData.Inst>();
+    final Map<GameData.Type, GameData.Inst> defaults = new HashMap<GameData.Type, GameData.Inst>();
+    final Map<String, Boolean> groupState = new HashMap<String, Boolean>();      // runtime overrides (lower-case name)
+    final Map<String, Boolean> groupInitial = new HashMap<String, Boolean>();    // initial state from the event sheets
+    String pendingLayout; int nextUid = 1000000; boolean elseRan;
+    public Map<String, Integer> fnCalls;                                 // debugging: how often each function was called
+    /** Calls a game function by name (like the Function plugin's Call function action). */
+    public void callFunction(String name, Object... args) { invokeFunction(typeOfPlugin(Lib.PL_FUNCTION), name, args); }
+    public final List<GameData.Type> solidTypes = new ArrayList<GameData.Type>();   // object types with the Solid behaviour
+    public double shakeMag, shakeStart, shakeEnd; public int shakeMode;      // scrollto.Shake
+    public AudioOut audio;                                              // sound output of the platform (null = silent)
+    public double timeScale = 1;                                       // System: Set time scale
+    String pendingSave, pendingLoad;
+    public interface StateStore { void put(String slot, byte[] data); byte[] get(String slot); }
+    public StateStore stateStore;
+    // trigger / evaluation context
+    Object[] trigPayload; GameData.Inst trigInst; Cnd trigCnd;
+    int ownerType = -1, solIndex;
+    static final class FuncFrame { final Object[] args; Object retVal = 0.0; Object lastChildRetVal = 0.0; FuncFrame(Object[] a) { args = a; } }
+    final Deque<FuncFrame> funcStack = new ArrayDeque<FuncFrame>();
+    Object topReturnValue = 0.0;
+    Object[] currentCallArgs() { FuncFrame f = funcStack.peek(); return f == null ? null : f.args; }
+    void setCurrentReturnValue(Object v) { FuncFrame f = funcStack.peek(); if (f != null) f.retVal = v; else topReturnValue = v; }
+    Object getLastReturnValue() { FuncFrame f = funcStack.peek(); return f != null ? f.lastChildRetVal : topReturnValue; }
+    void invokeFunction(int fnObjType, String name, Object[] args) {
+        FuncFrame frame = new FuncFrame(args);
+        funcStack.push(frame);
+        try {
+            fire(fnObjType, "Function.cnds.OnFunction", null, name);
+        } finally {
+            funcStack.pop();
+            FuncFrame parent = funcStack.peek();
+            if (parent != null) parent.lastChildRetVal = frame.retVal;
+            else topReturnValue = frame.retVal;
+        }
+    }
+    EventModel.Event curEvent; int curActIndex;
+    /** Optional profiler: inclusive nanoseconds and call counts per function name (desktop tooling). */
+    public Map<String, long[]> prof;
+    private void profAdd(String name, long t0) { long[] r = prof.get(name); if (r == null) { r = new long[2]; prof.put(name, r); } r[0] += System.nanoTime() - t0; r[1]++; }
+
+    // ---------------------------------------------------------------- touch input (screen coordinates in layout units / dp)
+    public static final class TouchPt { public int id; public double x, y, sx, sy, t0, time; public boolean tap = true; public int index; }
+    public final List<TouchPt> touches = new ArrayList<TouchPt>();
+    public TouchPt lastTouch; double lastTapTime = -10, lastTapX, lastTapY; int touchCounter;
+    public double mouseX, mouseY;
+
+    public void touchDown(int id, double sx, double sy) {
+        TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
+        mouseX = sx; mouseY = sy;
+        boolean hitSubMenu = layout != null && layout.name.equals("Map") && !hits(data.types.get(283), sx, sy).isEmpty();
+        floatStickDown(id, sx, sy);
+        if (!hitSubMenu) lib.dragDown(id, sx, sy);
+        fire(typeOfPlugin(11), "Touch.cnds.OnTouchObject", null, (double) id);
+        if (hitSubMenu) t.tap = false; // prevent finger-up tap from re-opening an empty sub_menu_title on the slot underneath
+        int mt = typeOfPlugin(Lib.PL_MOUSE);
+        if (mt >= 0) {
+            fire(mt, "Mouse.cnds.OnAnyClick", null, 0.0, 0.0);
+            fire(mt, "Mouse.cnds.OnObjectClicked", null, 0.0, 0.0);
+        }
+    }
+    public void touchMove(int id, double sx, double sy) {
+        mouseX = sx; mouseY = sy;
+        for (TouchPt t : touches) if (t.id == id) { t.x = sx; t.y = sy; lastTouch = t; if (Math.hypot(sx - t.sx, sy - t.sy) > 15) t.tap = false; }
+        lib.dragMove(id, sx, sy);
+    }
+    public void touchUp(int id, double sx, double sy) {
+        mouseX = sx; mouseY = sy;
+        for (TouchPt t : new ArrayList<TouchPt>(touches)) if (t.id == id) {
+            t.x = sx; t.y = sy; lastTouch = t;
+            lib.dragMove(id, sx, sy); lib.updatePins(); lib.dragUp(id);
+            if (id == stickTouch) stickTouch = -1;
+            boolean tap = t.tap && time - t.t0 < 0.5 && Math.hypot(sx - t.sx, sy - t.sy) <= 15;
+            int tt = typeOfPlugin(11);
+            if (tap) {
+                fire(tt, "Touch.cnds.OnTapGesture", null, (double) id);
+                fire(tt, "Touch.cnds.OnTapGestureObject", null, (double) id);
+                if (time - lastTapTime < 0.5 && Math.hypot(sx - lastTapX, sy - lastTapY) < 40) {
+                    fire(tt, "Touch.cnds.OnDoubleTapGestureObject", null, (double) id);
+                    int mt = typeOfPlugin(Lib.PL_MOUSE);
+                    if (mt >= 0) fire(mt, "Mouse.cnds.OnObjectClicked", null, 0.0, 1.0);
+                }
+                lastTapTime = time; lastTapX = sx; lastTapY = sy;
+            }
+            fire(tt, "Touch.cnds.OnNthTouchEnd", null, (double) id, (double) t.index);
+            touches.remove(t);
+        }
+    }
+
+    // ------------------------------------------------------------------ save / load state (System: SaveState / LoadState)
+    static void putVal(java.io.DataOutputStream o, Object v) throws java.io.IOException {
+        if (v instanceof String) { o.writeByte(1); o.writeUTF((String) v); } else { o.writeByte(0); o.writeDouble(Values.num(v)); }
+    }
+    static Object getVal(java.io.DataInputStream in) throws java.io.IOException { return in.readByte() == 1 ? (Object) in.readUTF() : (Object) in.readDouble(); }
+    private static void putStr(java.io.DataOutputStream o, String s) throws java.io.IOException { o.writeBoolean(s != null); if (s != null) o.writeUTF(s); }
+    private static String getStr(java.io.DataInputStream in) throws java.io.IOException { return in.readBoolean() ? in.readUTF() : null; }
+
+    private void writeInst(java.io.DataOutputStream o, GameData.Inst i) throws java.io.IOException {
+        o.writeInt(i.type.index); o.writeInt(i.uid);
+        o.writeDouble(i.x); o.writeDouble(i.y); o.writeDouble(i.w); o.writeDouble(i.h); o.writeDouble(i.angle); o.writeDouble(i.opacity);
+        o.writeBoolean(i.visible); o.writeBoolean(i.collisionsEnabled); putStr(o, i.anim); o.writeInt(i.frame); o.writeDouble(i.animAcc); o.writeDouble(i.animSpeed); o.writeBoolean(i.animStopped);
+        o.writeInt(i.vars.length); for (Object v : i.vars) putVal(o, v);
+        o.writeInt(i.beh.size()); for (Map.Entry<String, double[]> b : i.beh.entrySet()) { o.writeUTF(b.getKey()); o.writeInt(b.getValue().length); for (double d : b.getValue()) o.writeDouble(d); }
+        putStr(o, i.text); putStr(o, i.font); putStr(o, i.color); o.writeInt(i.halign); o.writeInt(i.valign); o.writeInt(i.lineOffset);
+        o.writeBoolean(i.tiles != null); if (i.tiles != null) { o.writeInt(i.mapW); o.writeInt(i.mapH); o.writeInt(i.tiles.length); for (int t : i.tiles) o.writeInt(t); }
+        o.writeInt(i.partners == null ? 0 : i.partners.size()); if (i.partners != null) for (GameData.Inst p : i.partners) o.writeInt(p.uid);
+        lib.saveExtra(o, i);
+    }
+    private GameData.Inst readInst(java.io.DataInputStream in, List<int[]> partnerUids, List<GameData.Inst> order, boolean v2) throws java.io.IOException {
+        GameData.Type t = data.types.get(in.readInt()); int uid = in.readInt();
+        GameData.Inst tpl = defaults.get(t); GameData.Inst i;
+        if (tpl != null) i = tpl.copy(); else { i = new GameData.Inst(); i.type = t; }
+        i.uid = uid; i.dead = false; i.textCache = null; i.partners = null; i.acache = null; i.afr = null;
+        i.x = in.readDouble(); i.y = in.readDouble(); i.w = in.readDouble(); i.h = in.readDouble(); i.angle = in.readDouble(); i.opacity = in.readDouble();
+        i.visible = in.readBoolean(); i.collisionsEnabled = v2 ? in.readBoolean() : true; i.anim = getStr(in); i.frame = in.readInt(); i.animAcc = in.readDouble(); i.animSpeed = in.readDouble(); i.animStopped = in.readBoolean();
+        int nv = in.readInt(); i.vars = new Object[nv]; for (int k = 0; k < nv; k++) i.vars[k] = getVal(in);
+        int nb = in.readInt(); i.beh = new HashMap<String, double[]>(); for (int k = 0; k < nb; k++) { String nm = in.readUTF(); double[] d = new double[in.readInt()]; for (int q = 0; q < d.length; q++) d[q] = in.readDouble(); i.beh.put(nm, d); }
+        i.text = getStr(in); i.font = getStr(in); i.color = getStr(in); i.halign = in.readInt(); i.valign = in.readInt(); i.lineOffset = in.readInt();
+        if (in.readBoolean()) { i.mapW = in.readInt(); i.mapH = in.readInt(); i.tiles = new int[in.readInt()]; for (int k = 0; k < i.tiles.length; k++) i.tiles[k] = in.readInt(); }
+        int np = in.readInt(); int[] pu = new int[np]; for (int k = 0; k < np; k++) pu[k] = in.readInt(); partnerUids.add(pu); order.add(i);
+        lib.loadExtra(in, i);
+        return i;
+    }
+    public byte[] saveStateBytes() throws java.io.IOException {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream o = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.util.zip.GZIPOutputStream(bo), 1 << 16));
+        o.writeInt(0x4D445A33); o.writeUTF(layout.name);
+        o.writeDouble(scrollX); o.writeDouble(scrollY); o.writeDouble(time); o.writeInt(nextUid); o.writeDouble(timeScale); o.writeBoolean(elseRan);
+        o.writeInt(globals.size()); for (Map.Entry<String, Object> g : globals.entrySet()) { o.writeUTF(g.getKey()); putVal(o, g.getValue()); }
+        o.writeInt(groupState.size()); for (Map.Entry<String, Boolean> g : groupState.entrySet()) { o.writeUTF(g.getKey()); o.writeBoolean(g.getValue()); }
+        o.writeInt(layout.layers.size());
+        Set<GameData.Inst> placed = Collections.newSetFromMap(new IdentityHashMap<GameData.Inst, Boolean>());
+        for (GameData.Layer y : layout.layers) {
+            o.writeUTF(y.name); o.writeBoolean(y.visible); o.writeDouble(y.opacity); o.writeDouble(y.scale);
+            List<GameData.Inst> l = new ArrayList<GameData.Inst>(); for (GameData.Inst i : y.insts) if (!i.dead && !i.type.isFamily && placed.add(i)) l.add(i);
+            o.writeInt(l.size()); for (GameData.Inst i : l) writeInst(o, i);
+        }
+        List<GameData.Inst> rest = new ArrayList<GameData.Inst>();
+        for (GameData.Type t : data.types) if (!t.isFamily && !Lib.isSingleton(t.plugin)) for (GameData.Inst i : t.live) if (!i.dead && !placed.contains(i)) rest.add(i);
+        o.writeInt(rest.size()); for (GameData.Inst i : rest) writeInst(o, i);
+        lib.saveBehLists(o);
+        o.close(); return bo.toByteArray();
+    }
+    public void loadStateBytes(byte[] b) throws java.io.IOException {
+        java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(b)), 1 << 16));
+        int magic = in.readInt(); if (magic != 0x4D445A31 && magic != 0x4D445A32 && magic != 0x4D445A33) throw new java.io.IOException("bad save"); boolean v2 = magic >= 0x4D445A32; boolean v3 = magic >= 0x4D445A33;
+        String lname = in.readUTF(); GameData.Layout src = data.layout(lname); if (src == null) throw new java.io.IOException("layout " + lname);
+        double sx = in.readDouble(), sy = in.readDouble(), tm = in.readDouble(); int nu = in.readInt(); double ts = in.readDouble(); boolean er = in.readBoolean();
+        Map<String, Object> g = new HashMap<String, Object>(); int ng = in.readInt(); for (int k = 0; k < ng; k++) { String key = in.readUTF(); g.put(key, getVal(in)); }
+        Map<String, Boolean> gs = new HashMap<String, Boolean>(); int ngs = in.readInt(); for (int k = 0; k < ngs; k++) { String key = in.readUTF(); gs.put(key, in.readBoolean()); }
+        // --- the world is rebuilt: nothing of the running layout survives
+        for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
+        waits.clear(); deathRow.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); queued.clear(); uidMap.clear();
+        lib.resetState();
+        layout = src.copy();
+        List<int[]> pus = new ArrayList<int[]>(); List<GameData.Inst> order = new ArrayList<GameData.Inst>();
+        int nl = in.readInt();
+        for (int k = 0; k < nl; k++) {
+            String yn = in.readUTF(); boolean vis = in.readBoolean(); double op = in.readDouble(), sc = in.readDouble();
+            GameData.Layer y = null; for (GameData.Layer cand : layout.layers) if (cand.name.equals(yn)) y = cand;
+            if (y == null) y = layout.layers.get(0);
+            y.visible = vis; y.opacity = op; y.scale = sc; y.insts.clear();
+            int ni = in.readInt(); for (int q = 0; q < ni; q++) { GameData.Inst i = readInst(in, pus, order, v2); i.layer = y; y.insts.add(i); }
+        }
+        layout.nonWorld.clear();
+        int nr = in.readInt(); for (int q = 0; q < nr; q++) { GameData.Inst i = readInst(in, pus, order, v2); i.layer = null; layout.nonWorld.add(i); }
+        for (GameData.Inst i : order) { addLive(i); uidMap.put(i.uid, i); }
+        for (int k = 0; k < order.size(); k++) {                                   // container links
+            int[] pu = pus.get(k); if (pu.length == 0) continue;
+            List<GameData.Inst> grp = new ArrayList<GameData.Inst>(); for (int u : pu) { GameData.Inst p = uidMap.get(u); if (p != null) grp.add(p); }
+            order.get(k).partners = grp;
+        }
+        for (GameData.Type t : data.types) if (Lib.isSingleton(t.plugin)) { GameData.Inst i = new GameData.Inst(); i.type = t; i.uid = nextUid++; i.vars = new Object[t.instVarCount]; t.live.add(i); }
+        globals.clear(); globals.putAll(g); groupState.clear(); groupState.putAll(gs);
+        scrollX = sx; scrollY = sy; time = tm; nextUid = Math.max(nextUid, nu); timeScale = ts; elseRan = er;
+        active.clear(); activate(layout.sheet);
+        if (v3) lib.loadBehLists(in);
+        lib.fixTimers(tm);
+        lib.markSolidGridDirty();
+    }
+
+    // ------------------------------------------------------------------ floating joystick (port feature)
+    /** The joystick appears under the finger wherever the player touches free ground and disappears when the finger is lifted. */
+    public boolean floatingStick = true;
+    private int stickTouch = -1;
+    private static final int T_BASE = 670, T_HANDLE = 671, T_SHADOW = 672, T_MARK = 685;
+    private static final String[] UI_LAYERS = {"GUI_controls", "GUI", "Rust_layer", "GUI_overs", "GUI_drag", "Gui_counters", "GUI_elements", "GUI_hint"};
+    private GameData.Inst firstLive(int type) { for (GameData.Inst i : data.types.get(type).live) if (!i.dead) return i; return null; }
+    /** Non-interactive HUD overlays / effects on UI layers that must never block the floating joystick (e.g. rain_fade, fade_sprite, stat bars). */
+    private static boolean isUiOverlay(int ti) {
+        return ti == T_BASE || ti == T_HANDLE || ti == T_SHADOW || ti == T_MARK
+                || ti == 663 || ti == 333 || ti == 280 || ti == 538 || ti == 683 || ti == 282 || ti == 285 || ti == 400
+                || ti == 617 || ti == 746 || ti == 877 || ti == 187 || ti == 733 || ti == 708 || ti == 866 || ti == 869
+                || ti == 873 || ti == 874 || ti == 794 || ti == 700 || ti == 2 || ti == 3 || ti == 8 || ti == 11 || ti == 15
+                || ti == 16 || ti == 17 || ti == 20 || ti == 21 || ti == 23 || ti == 27 || ti == 25 || ti == 26 || ti == 462 || ti == 463;
+    }
+    /** True when a visible interactive GUI button or modal panel is under the screen point. */
+    public boolean uiHit(double sx, double sy) {
+        for (GameData.Layer ly : layout.layers) {
+            boolean ui = false; for (String n : UI_LAYERS) if (n.equalsIgnoreCase(ly.name)) ui = true;
+            if (!ui || !ly.visible) continue;
+            for (GameData.Inst i : ly.insts) {
+                if (i.dead || !i.visible || i.opacity <= 0.02 || i.w < 6 || i.h < 6) continue;
+                int ti = i.type.index;
+                if (isUiOverlay(ti)) continue;
+                if (i.type.plugin != GameData.P_SPRITE && i.type.plugin != GameData.P_NINEPATCH) continue;
+                if (hit(i, sx, sy)) return true;
+            }
+        }
+        return false;
+    }
+    private void floatStickDown(int id, double sx, double sy) {
+        if (touches.size() <= 1) stickTouch = -1;
+        if (!floatingStick || stickTouch != -1 || layout == null || !layout.name.equals("Map") || !isGroupActive("Movement_stick")) return;
+        GameData.Inst b = firstLive(T_BASE), h = firstLive(T_HANDLE), s = firstLive(T_SHADOW);
+        if (b == null || h == null || uiHit(sx, sy)) return;
+        double[] p = screenToLayer(b.layer, sx, sy);
+        for (GameData.Inst i : new GameData.Inst[]{b, h, s}) {
+            if (i == null) continue;
+            i.x = p[0] + (i.hx - 0.5) * i.w; i.y = p[1] + (i.hy - 0.5) * i.h; i.visible = true;
+        }
+        stickTouch = id;
+    }
+    /** Updates top-left Port version label and bottom-center copyright/credit text on the Main Menu. */
+    private void syncMenuUi() {
+        if (layout == null || !layout.name.equals("Menu")) return;
+        GameData.Layer ul = null;
+        for (int k = 0; k < layout.layers.size(); k++) {
+            if (layout.layers.get(k).name.equalsIgnoreCase("update_elements")) { ul = layout.layers.get(k); break; }
+        }
+        if (ul == null) return;
+        double[] tl = screenToLayer(ul, 0, 0);
+        double[] br = screenToLayer(ul, viewW, viewH);
+        String sec = Values.str(globals.get("menu_section"));
+        boolean onMain = sec.equalsIgnoreCase("main") || sec.isEmpty();
+        GameData.Inst ver = firstLive(751);
+        if (ver != null) {
+            String portTxt = "Port v" + PORT_VERSION;
+            if (!portTxt.equals(ver.text)) { ver.text = portTxt; ver.textCache = null; }
+            ver.font = "11pt Arial";
+            ver.color = "rgb(255,255,255)";
+            ver.halign = 0; ver.valign = 0;
+            ver.w = 170; ver.h = 26; ver.hx = 0; ver.hy = 0;
+            ver.x = tl[0] + 10; ver.y = tl[1] + 6;
+            ver.visible = onMain;
+            ver.opacity = 0.9;
+        }
+        if (menuCreditInst == null || menuCreditInst.dead) {
+            GameData.Inst c = new GameData.Inst();
+            c.type = data.types.get(751);
+            c.uid = nextUid++;
+            c.text = MENU_COPYRIGHT;
+            c.font = "10pt Arial";
+            c.color = "rgb(235,235,235)";
+            c.halign = 1; c.valign = 1;
+            c.hx = 0; c.hy = 0;
+            c.w = 560; c.h = 24;
+            c.opacity = 0.85;
+            c.visible = onMain;
+            c.layer = ul;
+            ul.insts.add(c);
+            menuCreditInst = c;
+        }
+        double vw = Math.max(200, br[0] - tl[0]);
+        menuCreditInst.w = Math.min(560, vw - 20);
+        menuCreditInst.x = tl[0] + (vw - menuCreditInst.w) * 0.5;
+        menuCreditInst.y = br[1] - 24;
+        menuCreditInst.visible = onMain;
+    }
+    private void updateStick() {
+        if (!floatingStick || layout == null || !layout.name.equals("Map")) return;
+        boolean show = stickTouch != -1;
+        for (int t : new int[]{T_BASE, T_HANDLE, T_SHADOW}) for (GameData.Inst i : data.types.get(t).live) i.visible = show;
+    }
+    /** Ensures player skin, hands, and worn clothing never stay stuck on a looping run_* animation while the player is stationary. */
+    private void syncIdlePlayerAnims() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Inst pb = firstLive(184), pc = firstLive(172);
+        if (pb == null || pc == null) return;
+        if (pc.vars.length <= 37 || Values.num(pc.vars[37]) != 0 || Values.num(pc.vars[21]) != 0) return;
+        double[] ed = pb.beh.get("AltMove");
+        if (ed != null && ed.length > 8 && (Math.abs(ed[7]) > 1 || Math.abs(ed[8]) > 1)) return;
+        boolean stuckRun = false;
+        GameData.Inst skin = pb.vars.length > 0 ? byUid((int) Values.num(pb.vars[0])) : null;
+        GameData.Inst hands = pb.vars.length > 1 ? byUid((int) Values.num(pb.vars[1])) : null;
+        if (skin != null && skin.anim != null && skin.anim.startsWith("run_")) stuckRun = true;
+        if (!stuckRun && hands != null && hands.anim != null && hands.anim.startsWith("run_")) stuckRun = true;
+        if (!stuckRun) {
+            GameData.Type fam909 = data.types.get(909);
+            for (int k = 0; k < fam909.live.size(); k++) {
+                GameData.Inst it = fam909.live.get(k);
+                if (it.dead || it.vars.length == 0 || Values.num(it.vars[0]) != 1) continue;
+                if (it.anim != null && (it.anim.startsWith("run_") || it.anim.startsWith("h_run_"))) { stuckRun = true; break; }
+            }
+        }
+        if (stuckRun) callFunction("animation_redraw");
+    }
+    /** Keeps player's own skin (pb.v0) and hands (pb.v1) cleanly pinned to t184(player_base) and free of bot Pin2 interference. */
+    private void syncPlayerRig() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Inst pb = firstLive(184);
+        if (pb == null) return;
+        GameData.Inst skin = pb.vars.length > 0 ? byUid((int) Values.num(pb.vars[0])) : null;
+        if (skin != null && !skin.dead && skin != pb) {
+            double[] p2 = skin.beh.get("Pin2");
+            if (p2 != null && p2.length >= 5) skin.beh.put("Pin2", new double[0]);
+            double[] p1 = skin.beh.get("Pin");
+            if (p1 == null || p1.length < 5 || (int) p1[0] != pb.uid) {
+                skin.beh.put("Pin", new double[]{pb.uid, 1, 0, 0, 0});
+            }
+            skin.x = pb.x; skin.y = pb.y;
+        }
+        GameData.Inst hands = pb.vars.length > 1 ? byUid((int) Values.num(pb.vars[1])) : null;
+        if (hands != null && !hands.dead && hands != pb) {
+            double[] p1 = hands.beh.get("Pin");
+            if (p1 == null || p1.length < 5 || (int) p1[0] != pb.uid) {
+                hands.beh.put("Pin", new double[]{pb.uid, 1, 0, 0, 0});
+            }
+            hands.x = pb.x; hands.y = pb.y;
+        }
+    }
+    /** Reaps orphaned zombie eyes/HP bars, keeps every NPC skin & HP bar strictly locked to its body, and unlocks gui_target(t500) on death. */
+    private void syncNpcAndTargeter() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        boolean reapedAny = false;
+        GameData.Type fam941 = data.types.get(941);
+        // 1. Non-container zombie eyes -> must have a live FAM_t941 skin in v2 (or v3 for t713 shooter), strictly locked at (0,0)
+        int[] eyeTypes = {247, 714, 270, 393, 713};
+        int[] skinVarIdx = {2, 2, 2, 2, 3};
+        for (int ti = 0; ti < eyeTypes.length; ti++) {
+            GameData.Type et = data.types.get(eyeTypes[ti]);
+            int vi = skinVarIdx[ti];
+            for (int k = et.live.size() - 1; k >= 0; k--) {
+                GameData.Inst eye = et.live.get(k);
+                if (eye.dead) continue;
+                int suid = eye.vars.length > vi ? (int) Values.num(eye.vars[vi]) : 0;
+                GameData.Inst skin = suid > 0 ? byUid(suid) : null;
+                if (skin == null || skin.dead || !skin.type.families.contains(fam941)) {
+                    destroy(eye);
+                    reapedAny = true;
+                } else {
+                    double[] p2 = skin.beh.get("Pin2");
+                    if (p2 == null || p2.length < 5 || (int) p2[0] != eye.uid || p2[2] != 0 || p2[3] != 0) {
+                        skin.beh.put("Pin2", new double[]{eye.uid, 1, 0, 0, 0});
+                    }
+                    skin.x = eye.x; skin.y = eye.y;
+                }
+            }
+        }
+        // 2. Container creatures/NPCs (wolf, deer, rabbit, dog, screamer, tank, bandit): keep partner skin strictly locked at (0,0)
+        int[][] contPairs = {{468, 469}, {471, 472}, {608, 609}, {894, 892}, {709, 710}, {848, 847}, {827, 830}};
+        String[] contPin = {"Pin", "Pin", "Pin", "Pin", "Pin", "Pin", "Pin2"};
+        for (int ci = 0; ci < contPairs.length; ci++) {
+            GameData.Type et = data.types.get(contPairs[ci][0]);
+            int skinTi = contPairs[ci][1];
+            String pName = contPin[ci];
+            for (int k = et.live.size() - 1; k >= 0; k--) {
+                GameData.Inst eye = et.live.get(k);
+                if (eye.dead || eye.y < -400) continue; // leave off-screen Map templates untouched
+                GameData.Inst skin = null;
+                if (eye.partners != null) for (int p = 0; p < eye.partners.size(); p++) if (eye.partners.get(p).type.index == skinTi) { skin = eye.partners.get(p); break; }
+                boolean deadHp = (skinTi == 710 && skin != null && skin.vars.length > 2 && Values.num(skin.vars[2]) <= 0)
+                        || (skinTi == 847 && skin != null && skin.vars.length > 0 && Values.num(skin.vars[0]) <= 0);
+                if (skin == null || skin.dead || deadHp) {
+                    destroy(eye);
+                    reapedAny = true;
+                } else {
+                    double[] st = skin.beh.get(pName);
+                    if (st == null || st.length < 5 || (int) st[0] != eye.uid || st[2] != 0 || st[3] != 0) {
+                        skin.beh.put(pName, new double[]{eye.uid, 1, 0, 0, 0});
+                    }
+                    skin.x = eye.x; skin.y = eye.y;
+                }
+            }
+        }
+        // 3. Keep every NPC HP bar (t601 bg + t602 fill) strictly locked above its owner skin (v0), and reap orphaned bars
+        GameData.Type t601 = data.types.get(601);
+        for (int k = t601.live.size() - 1; k >= 0; k--) {
+            GameData.Inst bg = t601.live.get(k);
+            if (bg.dead || bg.y < -400) continue;
+            int ownerUid = bg.vars.length > 0 ? (int) Values.num(bg.vars[0]) : 0;
+            GameData.Inst owner = ownerUid > 0 ? byUid(ownerUid) : null;
+            if (owner == null || owner.dead) {
+                destroy(bg);
+                reapedAny = true;
+                continue;
+            }
+            int oti = owner.type.index;
+            double yOff = oti == 847 ? -35.0 : (oti == 469 || oti == 710 || oti == 892 ? -30.0 : -25.0);
+            bg.x = owner.x; bg.y = owner.y + yOff;
+            bg.beh.put("Pin", new double[]{owner.uid, 1, 0, yOff, 0});
+            if (bg.partners != null) {
+                for (int p = 0; p < bg.partners.size(); p++) {
+                    GameData.Inst fill = bg.partners.get(p);
+                    if (fill.type.index == 602 && !fill.dead) {
+                        fill.x = bg.x - 15.0; fill.y = bg.y;
+                        if (fill.w < 0) fill.w = 0;
+                        fill.beh.put("Pin", new double[]{bg.uid, 1, -15.0, 0, 0});
+                    }
+                }
+            }
+        }
+        // 4. Keep friend bot HP bars (t524/t523) locked above their container partner t522(bot_friend)
+        GameData.Type t522 = data.types.get(522);
+        for (int k = 0; k < t522.live.size(); k++) {
+            GameData.Inst fr = t522.live.get(k);
+            if (fr.dead || fr.y < -400 || fr.partners == null) continue;
+            for (int p = 0; p < fr.partners.size(); p++) {
+                GameData.Inst pt = fr.partners.get(p);
+                if ((pt.type.index == 524 || pt.type.index == 523) && !pt.dead) {
+                    pt.x = fr.x - 15.0; pt.y = fr.y - 30.0;
+                    if (pt.type.index == 523 && pt.w < 0) pt.w = 0;
+                    pt.beh.put("Pin", new double[]{fr.uid, 1, -15.0, -30.0, 0});
+                }
+            }
+        }
+        if (reapedAny) clearDeathRow();
+        // 5. Validate gun/melee target reticle (t500): if locked onto a dead/missing/off-screen target, immediately unlock & re-acquire!
+        GameData.Inst tgt = firstLive(500);
+        if (tgt != null) {
+            double[] pin = tgt.beh.get("Pin");
+            int pinnedUid = (pin != null && pin.length >= 5) ? (int) pin[0] : -1;
+            int varUid = tgt.vars.length > 0 ? (int) Values.num(tgt.vars[0]) : 0;
+            GameData.Inst pb = firstLive(184);
+            int pbUid = pb != null ? pb.uid : -1;
+            boolean pinnedToEnemy = pinnedUid > 0 && pinnedUid != pbUid;
+            if (tgt.visible || pinnedToEnemy) {
+                int checkUid = pinnedToEnemy ? pinnedUid : varUid;
+                GameData.Inst locked = checkUid > 0 ? byUid(checkUid) : null;
+                boolean invalid = (locked == null || locked.dead || locked.uid == pbUid || locked.y < -400);
+                if (!invalid && locked.type.index == 540 && locked.vars.length > 4 && Values.num(locked.vars[4]) <= 0) invalid = true;
+                if (!invalid && (locked.type.index == 243 || locked.type.index == 827) && locked.vars.length > 3 && Values.num(locked.vars[3]) <= 0) invalid = true;
+                if (!invalid && locked.type.index == 549 && locked.vars.length > 4 && Values.num(locked.vars[4]) <= 0) invalid = true;
+                if (invalid) {
+                    tgt.beh.put("Pin", new double[0]);
+                    if (tgt.vars.length > 0) tgt.vars[0] = 0.0;
+                    tgt.visible = false;
+                    GameData.Inst l1 = firstLive(753), l2 = firstLive(754);
+                    if (l1 != null) l1.visible = false;
+                    if (l2 != null) l2.visible = false;
+                    callFunction("Player_check_targets");
+                }
+            }
+        }
+    }
+    /** Depth-sorts utility poles (t432) and tall trees (t569/t570/t574) against player's feet so poles/trunks render behind or in front accurately. */
+    private void syncObstacleDepth() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Inst pb = firstLive(184);
+        if (pb == null) return;
+        GameData.Layer fg = null, bg = null;
+        for (int k = 0; k < layout.layers.size(); k++) {
+            GameData.Layer l = layout.layers.get(k);
+            if (l.name.equalsIgnoreCase("Buildings")) fg = l;
+            else if (l.name.equalsIgnoreCase("Buildings_bg")) bg = l;
+        }
+        if (fg == null || bg == null) return;
+        // Utility poles (t432): sort cleanly against pole base (pb.y <= baseY -> pole on Buildings covers player; pb.y > baseY -> player in front)
+        GameData.Type t432 = data.types.get(432);
+        for (int k = 0; k < t432.live.size(); k++) {
+            GameData.Inst p = t432.live.get(k);
+            if (p.dead || !p.visible || p.w <= 4 || p.h <= 4 || p.layer == null) continue;
+            if (Math.abs(p.x - pb.x) > 160 || Math.abs(p.y - pb.y) > 220) continue;
+            double baseY = p.y + (p.frame == 12 ? 2.0 : 0.0);
+            GameData.Layer want = pb.y > baseY ? bg : fg;
+            if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer.name.equalsIgnoreCase("Trees"))) {
+                p.layer.insts.remove(p); want.insts.add(p); p.layer = want;
+            }
+        }
+        // All 6 tree types: sort cleanly against trunk center (Imagepoint 1 Y):
+        // North of trunk (pb.y <= trunkY) -> tree on Buildings (covers player completely)
+        // South of trunk (pb.y > trunkY)  -> tree on Buildings_bg (player stands in front)
+        int[] allTrees = {175, 198, 200, 569, 570, 574};
+        double[] trunkOff = {39.0, 40.0, 38.0, 52.0, 50.0, 47.0};
+        for (int ti = 0; ti < allTrees.length; ti++) {
+            GameData.Type tt = data.types.get(allTrees[ti]);
+            double off = trunkOff[ti];
+            for (int k = 0; k < tt.live.size(); k++) {
+                GameData.Inst tr = tt.live.get(k);
+                if (tr.dead || !tr.visible || tr.layer == null) continue;
+                double trunkY = tr.y + off;
+                if (Math.abs(tr.x - pb.x) > 140 || Math.abs(trunkY - pb.y) > 160) continue;
+                GameData.Layer want = pb.y > trunkY ? bg : fg;
+                if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer.name.equalsIgnoreCase("Trees"))) {
+                    tr.layer.insts.remove(tr); want.insts.add(tr); tr.layer = want;
+                }
+            }
+        }
+    }
+    /** Destroys stale sub-menu overlays when dragging items, or orphan empty t642(sub_menu_title) boxes left with no buttons and blank text. */
+    void hideEmptyOrStaleSubMenu(boolean force) {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Type t283 = data.types.get(283), t642 = data.types.get(642);
+        if (force) {
+            for (int k = t283.live.size() - 1; k >= 0; k--) if (!t283.live.get(k).dead) destroy(t283.live.get(k));
+            for (int k = t642.live.size() - 1; k >= 0; k--) if (!t642.live.get(k).dead) destroy(t642.live.get(k));
+            return;
+        }
+        if (t642.live.isEmpty()) return;
+        boolean hasButtons = false;
+        for (int k = 0; k < t283.live.size(); k++) if (!t283.live.get(k).dead) { hasButtons = true; break; }
+        if (hasButtons) return;
+        for (int k = t642.live.size() - 1; k >= 0; k--) {
+            GameData.Inst title = t642.live.get(k);
+            if (title.dead) continue;
+            boolean anyText = false;
+            if (title.partners != null) {
+                for (int p = 0; p < title.partners.size(); p++) {
+                    GameData.Inst pt = title.partners.get(p);
+                    if (pt != title && !pt.dead && pt.text != null && !pt.text.trim().isEmpty()) { anyText = true; break; }
+                }
+            }
+            if (!anyText) destroy(title);
+        }
+    }
+    /** Converts a screen point (dp) to the coordinates of a layer. */
+    public double[] screenToLayer(GameData.Layer ly, double sx, double sy) {
+        double ox = data.designW / 2.0, oy = data.designH / 2.0;
+        double cx = (scrollX - ox) * ly.parallaxX + ox, cy = (scrollY - oy) * ly.parallaxY + oy;
+        double k = ly.scale > 0 ? ly.scale : 1;
+        return new double[]{cx + (sx - viewW / 2) / k, cy + (sy - viewH / 2) / k};
+    }
+    public boolean hit(GameData.Inst in, double sx, double sy) {
+        if (in.dead || !in.visible || in.layer == null || !in.layer.visible || in.type.plugin == GameData.P_TEXT && false) return false;
+        double[] p = screenToLayer(in.layer, sx, sy);
+        double dx = p[0] - in.x, dy = p[1] - in.y, c = Math.cos(-in.angle), s = Math.sin(-in.angle);
+        double lx = dx * c - dy * s, ly = dx * s + dy * c;
+        double w = Math.abs(in.w), h = Math.abs(in.h);
+        return lx >= -in.hx * w && lx <= (1 - in.hx) * w && ly >= -in.hy * h && ly <= (1 - in.hy) * h;
+    }
+    /** Instances of a type that the given screen point touches. */
+    public List<GameData.Inst> hits(GameData.Type t, double sx, double sy) {
+        List<GameData.Inst> r = new ArrayList<GameData.Inst>();
+        for (GameData.Inst i : picked(t)) if (hit(i, sx, sy)) r.add(i);
+        return r;
+    }
+
+    /** Camera follows objects with an enabled ScrollTo behaviour; the view stays inside the layout (as in the original). */
+    void updateCamera() {
+        double sx = 0, sy = 0; int n = 0;
+        for (Object[] st : scrollTypes) { GameData.Type t = (GameData.Type) st[0]; String bn = (String) st[1];
+            for (int k = 0; k < t.live.size(); k++) { GameData.Inst i = t.live.get(k); double[] p = i.beh.get(bn); if (!i.dead && p != null && p.length > 0 && p[0] != 0) { sx += i.x; sy += i.y; n++; } } }
+        if (n == 0 || layout == null) return;
+        scrollX = sx / n; scrollY = sy / n;
+        if (time >= shakeStart && time < shakeEnd) {                                      // camera shake (same formula as the original behaviour)
+            double mag = shakeMag * Math.min(timeScale, 1);
+            if (shakeMode == 0) mag *= 1 - (time - shakeStart) / (shakeEnd - shakeStart);
+            double ang = lib.rng.nextDouble() * Math.PI * 2, dist = lib.rng.nextDouble() * mag;
+            scrollX += Math.cos(ang) * dist; scrollY += Math.sin(ang) * dist;
+        }
+        scrollX = layout.w > viewW ? Math.max(viewW / 2, Math.min(layout.w - viewW / 2, scrollX)) : layout.w / 2.0;
+        scrollY = layout.h > viewH ? Math.max(viewH / 2, Math.min(layout.h - viewH / 2, scrollY)) : layout.h / 2.0;
+    }
+
+    static final class Trig { String fname; int[] types; final Event e; final int cond; final Sheet sheet; final int order; Trig(Event e, int c, Sheet s, int o) { this.e = e; cond = c; sheet = s; order = o; } }
+    private int nextTrigOrder;
+    static final class Wait { double until; Event e; int nextAct; Map<GameData.Type, List<GameData.Inst>> sol = new HashMap<GameData.Type, List<GameData.Inst>>(); Map<String, Object> scope; }
+
+    /** Counts distinct non-empty tile IDs in a tilemap instance (0=empty, 1=uniform base ground/water, >1=painted map/roads). */
+    private static int tilemapTileKinds(GameData.Inst in) {
+        if (in == null || in.tiles == null) return 999;
+        Set<Integer> seen = new HashSet<Integer>();
+        for (int t : in.tiles) {
+            if (t == -1) continue;
+            seen.add(t & Tilemap.ID_MASK);
+            if (seen.size() > 16) break;
+        }
+        return seen.size();
+    }
+    private static int behaviorKind(String k) {
+        if (k.startsWith("Bullet")) return K_BULLET;
+        if (k.startsWith("Fade")) return K_FADE;
+        if (k.startsWith("EightDir")) return K_EIGHTDIR;
+        if (k.startsWith("Pin")) return K_PIN;
+        if (k.startsWith("scrollto")) return K_SCROLLTO;
+        if (k.startsWith("DragnDrop")) return K_DRAG;
+        if (k.startsWith("destroy")) return K_DESTROYOUT;
+        if (k.startsWith("solid")) return K_SOLID;
+        if (k.startsWith("bound")) return K_BOUND;
+        if (k.startsWith("Car")) return K_CAR;
+        if (k.startsWith("Flash")) return K_FLASH;
+        if (k.startsWith("Rotate")) return K_ROTATE;
+        if (k.startsWith("Sin")) return K_SIN;
+        if (k.startsWith("Anchor")) return K_ANCHOR;
+        if (k.startsWith("Timer")) return K_TIMER;
+        if (k.startsWith("Turret")) return K_TURRET;
+        return K_NONE;
+    }
+    private boolean[] removedF;
+    public Engine(GameData data, EventModel ev) {
+        this.data = data; this.ev = ev;
+        fn = new String[ev.refs.size()];
+        for (int i = 0; i < fn.length; i++)
+            fn[i] = ev.refs.get(i).replaceFirst("^cr\\.", "").replace("plugins_.", "").replace("behaviors.", "").replace("system_object", "system").replace(".prototype", "");
+        removedF = new boolean[fn.length]; for (int i = 0; i < fn.length; i++) removedF[i] = OfflinePolicy.removed(fn[i]);
+        viewW = data.designW; viewH = data.designH;
+        for (GameData.Type t : data.types) {
+            t.bk = new int[t.behaviors.size()]; boolean tick = false, pin = false;
+            if (t.isFamily) { for (int b = 0; b < t.bk.length; b++) { t.bk[b] = behaviorKind(fn[Integer.parseInt(t.behaviorKinds.get(b))]); } continue; }
+            for (int b = 0; b < t.bk.length; b++) {
+                int kind = behaviorKind(fn[Integer.parseInt(t.behaviorKinds.get(b))]);
+                t.bk[b] = kind;
+                if (kind == K_BULLET || kind == K_FADE || kind == K_EIGHTDIR || kind == K_DESTROYOUT || kind == K_BOUND || kind == K_CAR
+                        || kind == K_FLASH || kind == K_ROTATE || kind == K_SIN || kind == K_ANCHOR || kind == K_TURRET) tick = true;
+                if (kind == K_PIN) pin = true;
+                if (kind == K_SCROLLTO) scrollTypes.add(new Object[]{t, t.behaviors.get(b)});
+            }
+            if (tick) tickTypes.add(t); if (pin) pinTypes.add(t);
+            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_SOLID) { solidTypes.add(t); break; }
+            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); break; }
+            boolean multi = false; for (List<GameData.Frame> fr : t.anims.values()) if (fr.size() > 1) multi = true;
+            if (t.plugin == GameData.P_SPRITE && multi) animTypes.add(t);
+        }
+        for (Sheet s : ev.sheets) sheets.put(s.name, s);
+        for (Sheet s : ev.sheets) {
+            prepare(s.events, null, true);
+            for (Event e : s.events) if (e.kind == EventModel.EV_VARIABLE) declare(globals, e);
+            indexTriggers(s.events, s);
+        }
+        for (GameData.Layout l : data.layouts) for (GameData.Inst i : l.nonWorld) if (!defaults.containsKey(i.type)) defaults.put(i.type, i);   // arrays / dictionaries are created from their layout instance too
+        for (GameData.Layout l : data.layouts) for (GameData.Layer y : l.layers) for (GameData.Inst i : y.insts)
+            if (!defaults.containsKey(i.type)) defaults.put(i.type, i);       // first placed instance = "default instance"
+            else if (i.type.plugin == GameData.P_TILEMAP && i.tiles != null && defaults.get(i.type).tiles != null) {
+                GameData.Inst cur = defaults.get(i.type);
+                int curKind = tilemapTileKinds(cur), newKind = tilemapTileKinds(i);
+                // Prefer clean uniform tilemap templates (e.g. pure grass t475 or pure water t199) over smaller maps with baked-in roads/decor
+                if (newKind < curKind || (newKind == curKind && (long) i.mapW * i.mapH < (long) cur.mapW * cur.mapH)) defaults.put(i.type, i);
+            }
+        // Normalize Island 1 ground chunk template (t475) to exact 17x17 (1020x1020) like t681/t682/t771 so chunks never overlap neighbor roads
+        GameData.Inst tpl475 = defaults.get(data.types.get(475));
+        if (tpl475 != null && tpl475.tiles != null && tpl475.mapW > 17 && tpl475.mapH > 17) {
+            GameData.Inst clean475 = tpl475.copy();
+            int[] t17 = new int[17 * 17];
+            for (int ty = 0; ty < 17; ty++) for (int tx = 0; tx < 17; tx++) t17[ty * 17 + tx] = tpl475.tiles[ty * tpl475.mapW + tx];
+            clean475.mapW = 17; clean475.mapH = 17; clean475.tiles = t17;
+            defaults.put(data.types.get(475), clean475);
+        }
+    }
+
+    // ------------------------------------------------------------------ loading
+    private void prepare(List<Event> evs, Event parent, boolean top) {
+        for (int k = 0; k < evs.size(); k++) {
+            Event e = evs.get(k);
+            if (e.kind != EventModel.EV_BLOCK) continue;
+            e.topLevel = top; e.parent = parent;
+            if (e.isGroup && e.groupName != null) groupInitial.put(e.groupName.toLowerCase(), e.groupActive);
+            e.isElse = !e.conds.isEmpty() && e.conds.get(0).objType == -1 && fn[e.conds.get(0).func].equals("system.cnds.Else");
+            e.isTrigger = !e.orBlock && !e.conds.isEmpty() && e.conds.get(0).trigger > 0;
+            Event next = k + 1 < evs.size() ? evs.get(k + 1) : null;
+            e.hasElse = next != null && next.kind == EventModel.EV_BLOCK && !next.conds.isEmpty() && next.conds.get(0).objType == -1 && fn[next.conds.get(0).func].equals("system.cnds.Else");
+            Set<Integer> ts = new LinkedHashSet<Integer>();
+            for (Cnd c : e.conds) { if (c.objType >= 0) ts.add(c.objType); for (Param p : c.params) paramTypes(p, ts); }
+            for (Act a : e.acts) { if (a.objType >= 0) ts.add(a.objType); for (Param p : a.params) paramTypes(p, ts); }
+            List<Integer> extras = new ArrayList<Integer>();
+            for (Act a : e.acts) {
+                String afn = fn[a.func];
+                if ((afn.equals("system.acts.CreateObject") || afn.equals("Sprite.acts.Spawn"))
+                        && !a.params.isEmpty() && a.params.get(0).type == EventModel.P_OBJECT && a.params.get(0).raw instanceof Double) {
+                    GameData.Type ct = data.types.get(((Double) a.params.get(0).raw).intValue());
+                    if (ct.isFamily) {
+                        for (int mk = 0; mk < ct.members.size(); mk++) {
+                            GameData.Type mt = ct.members.get(mk);
+                            extras.add(mt.index);
+                            for (int fk = 0; fk < mt.families.size(); fk++) extras.add(mt.families.get(fk).index);
+                        }
+                    } else {
+                        for (int fk = 0; fk < ct.families.size(); fk++) extras.add(ct.families.get(fk).index);
+                    }
+                }
+            }
+            for (int ti : ts) { GameData.Type ty = data.types.get(ti); if (ty.container != null) for (GameData.Type ct : ty.container) extras.add(ct.index); }
+            ts.addAll(extras);
+            e.solTypes = new int[ts.size()]; int j = 0; for (int t : ts) e.solTypes[j++] = t;
+            prepare(e.subs, e, false);
+        }
+    }
+    private void paramTypes(Param p, Set<Integer> ts) {
+        if (p.type == EventModel.P_OBJECT && p.raw instanceof Double) ts.add(((Double) p.raw).intValue());
+        if (p.sub != null) for (Param q : p.sub) paramTypes(q, ts);
+    }
+    private void indexTriggers(List<Event> evs, Sheet s) {
+        for (Event e : evs) {
+            if (e.kind != EventModel.EV_BLOCK) continue;
+            for (int i = 0; i < e.conds.size(); i++) {
+                Cnd c = e.conds.get(i);
+                if (c.trigger > 0 && (e.orBlock || i == 0)) {
+                    String key = c.objType + "|" + fn[c.func];
+                    List<Trig> l = triggers.get(key); if (l == null) { l = new ArrayList<Trig>(); triggers.put(key, l); }
+                    Trig nt = new Trig(e, i, s, nextTrigOrder++); l.add(nt);
+                    if (fn[c.func].equals("Function.cnds.OnFunction") && !c.params.isEmpty() && c.params.get(0).expr != null && c.params.get(0).expr.type == EventModel.X_STRING) {
+                        nt.fname = String.valueOf(c.params.get(0).expr.value).toLowerCase();                 // function triggers are looked up by name
+                        List<Trig> fl = fnIndex.get(c.objType + "|" + nt.fname); if (fl == null) { fl = new ArrayList<Trig>(); fnIndex.put(c.objType + "|" + nt.fname, fl); }
+                        fl.add(nt);
+                    }
+                }
+            }
+            indexTriggers(e.subs, s);
+        }
+    }
+    private void declare(Map<String, Object> scope, Event v) {
+        List<?> r = (List<?>) v.raw;                       // [1, name, type(0 number / 1 string), initial, ...]
+        scope.put((String) r.get(1), r.get(3) instanceof Double || r.get(3) instanceof String ? r.get(3) : (Values.num(r.get(2)) == 1 ? (Object) "" : (Object) 0.0));
+    }
+
+    // ------------------------------------------------------------------ layouts
+    public void startLayout(String name) {
+        name = OfflinePolicy.redirectLayout(name);
+        trace.add("layout -> " + name);
+        GameData.Layout src = data.layout(name);
+        if (src == null) { note("layout:" + name); return; }
+        if (layout == null)                                               // like the original runtime: global arrays / dictionaries of EVERY layout exist from the start
+            for (GameData.Layout l0 : data.layouts) for (GameData.Inst ni : l0.nonWorld) if (ni.type.global) { GameData.Inst c0 = ni.copy(); c0.layer = null; addLive(c0); }
+        List<GameData.Inst> keep = new ArrayList<GameData.Inst>(); Set<Integer> keepUids = new HashSet<Integer>();
+        for (GameData.Type t : data.types) if (t.global) for (GameData.Inst i : t.live) if (!i.dead) { keep.add(i); keepUids.add(i.uid); }
+        for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
+        waits.clear(); deathRow.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
+        menuCreditInst = null;
+        lib.onLayoutReset();
+        layout = src.copy();
+        for (GameData.Layer y : layout.layers) for (Iterator<GameData.Inst> it = y.insts.iterator(); it.hasNext();) {
+            GameData.Inst i = it.next();
+            if (keepUids.contains(i.uid)) { it.remove(); continue; }          // a persistent (global) object already exists
+            i.layer = y; addLive(i);
+        }
+        for (GameData.Inst i : layout.nonWorld) if (!keepUids.contains(i.uid)) addLive(i);
+        for (GameData.Inst i : keep) {
+            addLive(i);
+            if (i.layer != null) { GameData.Layer tgt = null; for (GameData.Layer y : layout.layers) if (y.name.equals(i.layer.name)) tgt = y; if (tgt == null) tgt = layout.layers.get(0); i.layer = tgt; tgt.insts.add(i); }
+        }
+        for (GameData.Type t : data.types) if (Lib.isSingleton(t.plugin)) { GameData.Inst i = new GameData.Inst(); i.type = t; i.uid = nextUid++; i.vars = new Object[t.instVarCount]; t.live.add(i); }
+        uidMap.clear(); for (GameData.Type t : data.types) if (!t.isFamily) for (GameData.Inst i : t.live) uidMap.put(i.uid, i);
+        linkContainers();
+        scrollX = data.designW / 2.0; scrollY = data.designH / 2.0;
+        active.clear(); activate(layout.sheet);
+        lib.initLayoutInstances();
+        elseRan = false;
+        fire(-1, "system.cnds.OnLayoutStart", null);
+        fire(-1, "system.cnds.OnLoadFinished", null);
+    }
+    /** Initial instances of container types are paired by creation order (like the original runtime pairs them by IID). */
+    private void linkContainers() {
+        Set<List<GameData.Type>> done = new HashSet<List<GameData.Type>>();
+        for (GameData.Type t : data.types) {
+            if (t.container == null || !done.add(t.container)) continue;
+            int n = Integer.MAX_VALUE; for (GameData.Type c : t.container) { int cnt = 0; for (GameData.Inst i : c.live) if (i.partners == null) cnt++; n = Math.min(n, cnt); }
+            List<List<GameData.Inst>> lists = new ArrayList<List<GameData.Inst>>();
+            for (GameData.Type c : t.container) { List<GameData.Inst> l = new ArrayList<GameData.Inst>(); for (GameData.Inst i : c.live) if (i.partners == null) l.add(i); lists.add(l); }
+            for (int k = 0; k < n; k++) { List<GameData.Inst> group = new ArrayList<GameData.Inst>(); for (List<GameData.Inst> l : lists) group.add(l.get(k)); for (GameData.Inst i : group) i.partners = group; }
+        }
+    }
+    /** Container types follow the selection of each other: the partners of the selected instances become selected. */
+    void syncContainer(GameData.Type t) {
+        if (t.container == null) return;
+        for (GameData.Type o : t.container) {
+            if (o == t) continue;
+            if (t.solAll) { o.solAll = true; o.sol = new ArrayList<GameData.Inst>(); continue; }
+            List<GameData.Inst> l = new ArrayList<GameData.Inst>();
+            for (GameData.Inst i : t.sol) if (i.partners != null) for (GameData.Inst p : i.partners) if (p.type == o && !p.dead) l.add(p);
+            o.solAll = false; o.sol = l;
+        }
+    }
+    private void activate(String sheetName) {
+        Sheet s = sheets.get(sheetName);
+        if (s == null || active.contains(s)) return;
+        active.add(s);
+        for (Event e : s.events) if (e.kind == EventModel.EV_INCLUDE) activate((String) ((List<?>) e.raw).get(1));
+    }
+
+    // ------------------------------------------------------------------ main loop
+    public void tick(double dtSeconds) {
+        dt = dtSeconds * timeScale; time += dt; tickCount++;
+        long a0 = prof == null ? 0 : System.nanoTime();
+        lib.updateBehaviors(dt);
+        updateCamera();
+        if (prof != null) { profAdd("T behaviors+camera", a0); a0 = System.nanoTime(); }
+        if (!queued.isEmpty()) { List<Object[]> q = new ArrayList<Object[]>(queued); queued.clear();
+            for (Object[] f : q) fire((Integer) f[0], (String) f[1], null, (Object[]) f[2]); }
+        resumeWaits();
+        if (prof != null) { profAdd("T queued+waits", a0); a0 = System.nanoTime(); }
+        for (Sheet s : new ArrayList<Sheet>(active)) for (Event e : s.events) runTop(e);
+        if (prof != null) { profAdd("T events (all sheets)", a0); a0 = System.nanoTime(); }
+        lib.endTick();
+        syncIdlePlayerAnims();
+        syncPlayerRig();
+        syncNpcAndTargeter();
+        syncObstacleDepth();
+        hideEmptyOrStaleSubMenu(false);
+        syncMenuUi();
+        updateStick();
+        if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
+        if (pendingSave != null) {                                              // System: Save / Load state run at the end of the tick, like the original runtime
+            String slot = pendingSave; pendingSave = null; trace.add("SAVE " + slot + " tick " + tickCount + " layout " + layout.name + " level_loading=" + globals.get("level_loading") + " sav_checked=" + globals.get("sav_checked") + " t85=" + data.types.get(85).live.size() + " t736=" + data.types.get(736).live.size());
+            try { byte[] b = saveStateBytes(); if (stateStore != null) stateStore.put(slot, b); fire(-1, "system.cnds.OnSaveComplete", null); }
+            catch (java.io.IOException ex) { fire(-1, "system.cnds.OnSaveFailed", null); }
+        }
+        if (pendingLoad != null) {
+            String slot = pendingLoad; pendingLoad = null; trace.add("LOAD " + slot + " tick " + tickCount + " layout " + layout.name);
+            byte[] b = stateStore == null ? null : stateStore.get(slot);
+            boolean ok = false;
+            if (b != null) try { loadStateBytes(b); ok = true; } catch (java.io.IOException ex) { note("loadstate:" + ex); }
+            fire(-1, ok ? "system.cnds.OnLoadComplete" : "system.cnds.OnLoadFailed", null);
+        }
+    }
+    private void runTop(Event e) {
+        if (e.kind != EventModel.EV_BLOCK || e.isTrigger) return;
+        runBlock(e, -1);
+        clearDeathRow();
+    }
+
+    /** Fires a trigger (plugin event) across the type and its families in exact event-sheet order. */
+    public void fire(int objType, String fnName, GameData.Inst inst, Object... payload) {
+        List<Trig> list = null;
+        if (fnName.equals("Function.cnds.OnFunction") && payload.length > 0 && payload[0] instanceof String) {
+            List<Trig> all = triggers.get(objType + "|" + fnName);
+            if (all != null) {
+                String want = ((String) payload[0]).toLowerCase();
+                list = new ArrayList<Trig>();
+                List<Trig> byName = fnIndex.get(objType + "|" + want);
+                if (byName != null) list.addAll(byName);
+                for (Trig t0 : all) if (t0.fname == null) list.add(t0);
+            }
+        } else {
+            List<Trig> own = triggers.get(objType + "|" + fnName);
+            boolean hasFams = inst != null && objType >= 0 && objType == inst.type.index && !inst.type.families.isEmpty();
+            if (!hasFams) {
+                if (own != null) list = new ArrayList<Trig>(own);
+            } else {
+                list = new ArrayList<Trig>();
+                if (own != null) list.addAll(own);
+                for (int k = 0; k < inst.type.families.size(); k++) {
+                    List<Trig> fl = triggers.get(inst.type.families.get(k).index + "|" + fnName);
+                    if (fl != null) list.addAll(fl);
+                }
+                // own type triggers run before family triggers (exact c2runtime.js order)
+            }
+        }
+        if (fnName.startsWith("Touch.") && trace.size() < 500) trace.add("fire " + fnName + " key=" + objType + " triggers=" + (list == null ? 0 : list.size()));
+        if (list == null || list.isEmpty()) return;
+        boolean anyTopLevel = false;
+        for (int idx = 0; idx < list.size(); idx++) {
+            Trig t = list.get(idx);
+            if (!active.contains(t.sheet)) continue;
+            if (t.e.topLevel) anyTopLevel = true;
+            Object[] sp = trigPayload; GameData.Inst si = trigInst; Cnd sc = trigCnd; boolean se = elseRan;
+            trigPayload = payload; trigInst = inst; trigCnd = t.e.conds.get(t.cond);
+            List<Event> chain = new ArrayList<Event>(); for (Event p = t.e.parent; p != null; p = p.parent) chain.add(0, p);
+            if (t.types == null) { Set<Integer> ts0 = new LinkedHashSet<Integer>(); for (Event p : chain) for (int ti : p.solTypes) ts0.add(ti); collectTypes(t.e, ts0); int[] b0 = new int[ts0.size()]; int q0 = 0; for (int ti : ts0) b0[q0++] = ti; t.types = b0; }
+            int callerN = 0; for (Event p = curEvent; p != null; p = p.parent) callerN += p.solTypes.length;
+            int[] tsa = t.types;
+            if (callerN > 0) { tsa = java.util.Arrays.copyOf(t.types, t.types.length + callerN); int q = t.types.length; for (Event p = curEvent; p != null; p = p.parent) for (int ti : p.solTypes) tsa[q++] = ti; }
+            Snap snap = snap(tsa);
+            for (int ti : tsa) { GameData.Type ty = data.types.get(ti); ty.solAll = true; ty.sol = new ArrayList<GameData.Inst>(); }
+            int pushed = 0;
+            try {
+                boolean ok = true;
+                for (Event p : chain) {
+                    if (p.isGroup && !groupOn(p)) { ok = false; break; }
+                    boolean hasVars = false; for (Event sv : p.subs) if (sv.kind == EventModel.EV_VARIABLE) hasVars = true;
+                    if (hasVars) { Map<String, Object> sc2 = new HashMap<String, Object>(); for (Event sv : p.subs) if (sv.kind == EventModel.EV_VARIABLE) declare(sc2, sv); scopes.push(sc2); pushed++; }
+                    boolean r = p.orBlock ? p.conds.isEmpty() : true;
+                    for (int i = 0; i < p.conds.size(); i++) { boolean c = runCnd(p, p.conds.get(i), false); if (p.orBlock) { if (c) r = true; } else if (!c) { r = false; break; } }
+                    if (!r) { ok = false; break; }
+                }
+                if (ok) runBlock(t.e, t.cond);
+            } finally { unsnap(snap); while (pushed-- > 0) scopes.pop(); trigPayload = sp; trigInst = si; trigCnd = sc; elseRan = se; }
+        }
+        if (anyTopLevel && curEvent == null) clearDeathRow();
+    }
+    private void collectTypes(Event e, Set<Integer> out) { for (int ti : e.solTypes) out.add(ti); for (Event sub : e.subs) if (sub.kind == EventModel.EV_BLOCK) collectTypes(sub, out); }
+    public int typeOfPlugin(int plugin) { for (GameData.Type t : data.types) if (t.plugin == plugin) return t.index; return -1; }
+
+    // ------------------------------------------------------------------ events
+    public boolean isGroupActive(String name) {
+        String k = lower(name); Boolean o = groupState.get(k);
+        if (o != null) return o;
+        Boolean i = groupInitial.get(k); return i != null && i;
+    }
+    /** mode: 0 = deactivate, 1 = activate, 2 = toggle (same numbering as the original action). */
+    public void setGroup(String name, int mode) {
+        boolean cur = isGroupActive(name);
+        groupState.put(lower(name), mode == 2 ? !cur : mode == 1);
+    }
+    private boolean groupOn(Event e) { return isGroupActive(e.groupName); }
+
+    private void runBlock(Event e, int trigIndex) {
+        if (e.kind != EventModel.EV_BLOCK) return;
+        if (e.isGroup && !groupOn(e)) return;
+        if (e.isTrigger && trigIndex < 0) return;
+        Snap snap = snap(e.solTypes);
+        boolean pushed = false;
+        try {
+            for (Event s : e.subs) if (s.kind == EventModel.EV_VARIABLE) { if (!pushed) { scopes.push(new HashMap<String, Object>()); pushed = true; } declare(scopes.peek(), s); }
+            if (!e.isElse) elseRan = false;
+            boolean ok;
+            if (e.orBlock) {
+                // OR block (same as the original runtime): the first condition on an object type picks from the inherited selection and keeps the rest
+                // in "else instances"; every further condition on that type tests only those and adds the matches, so the result is the union.
+                ok = e.conds.isEmpty();
+                Map<GameData.Type, List<GameData.Inst>> union = new LinkedHashMap<GameData.Type, List<GameData.Inst>>(), rest = new LinkedHashMap<GameData.Type, List<GameData.Inst>>();
+                for (int i = 0; i < e.conds.size(); i++) {
+                    Cnd c = e.conds.get(i); if (c.trigger > 0 && i != trigIndex) continue;
+                    if (c.objType < 0) { if (runCnd(e, c, i == trigIndex)) ok = true; continue; }
+                    GameData.Type t = data.types.get(c.objType);
+                    List<GameData.Inst> source;
+                    if (!union.containsKey(t)) { source = new ArrayList<GameData.Inst>(); for (GameData.Inst in : (t.solAll ? t.live : t.sol)) if (!in.dead) source.add(in); }
+                    else { source = rest.get(t); t.solAll = false; t.sol = new ArrayList<GameData.Inst>(source); }
+                    boolean r = runCnd(e, c, i == trigIndex);
+                    List<GameData.Inst> kept = t.solAll ? new ArrayList<GameData.Inst>(t.live) : new ArrayList<GameData.Inst>(t.sol);
+                    Set<GameData.Inst> keptSet = Collections.newSetFromMap(new IdentityHashMap<GameData.Inst, Boolean>()); keptSet.addAll(kept);
+                    List<GameData.Inst> notKept = new ArrayList<GameData.Inst>(); for (GameData.Inst in : source) if (!keptSet.contains(in)) notKept.add(in);
+                    List<GameData.Inst> u = union.get(t); if (u == null) { u = new ArrayList<GameData.Inst>(); union.put(t, u); }
+                    if (r) { for (GameData.Inst in : kept) if (!u.contains(in)) u.add(in); ok = true; }
+                    rest.put(t, notKept);
+                }
+                for (Map.Entry<GameData.Type, List<GameData.Inst>> en : union.entrySet()) { GameData.Type t = en.getKey(); t.solAll = false; t.sol = en.getValue(); if (t.container != null) syncContainer(t); }
+            } else {
+                ok = true;
+                for (int i = 0; i < e.conds.size(); i++) {
+                    Cnd c = e.conds.get(i);
+                    if (c.looping) { runLoop(e, i, trigIndex, snap); ok = false; break; }
+                    long pt = prof == null ? 0 : System.nanoTime();
+                    boolean cr = runCnd(e, c, i == trigIndex);
+                    if (prof != null) profAdd("C " + fn[c.func], pt);
+                    if (!cr) { ok = false; break; }
+                }
+            }
+            if (ok) { if (e.hasElse) elseRan = true; runActions(e, 0); }
+        } finally {
+            unsnap(snap);
+            if (pushed) scopes.pop();
+        }
+    }
+
+    private void runLoop(Event e, int L, int trigIndex, Snap snap) {
+        Cnd c = e.conds.get(L);
+        ownerType = c.objType;
+        Loop lp = lib.loop(fn[c.func], c);
+        if (lp == null) { note("loop " + fn[c.func]); return; }
+        loops.push(lp);
+        try {
+            if (fn[c.func].equals("system.cnds.While")) {                       // While: repeats while all conditions below it hold
+                for (int guard = 0; guard < 200000; guard++) {
+                    lp.index = guard; boolean ok = true;
+                    for (int j = L + 1; j < e.conds.size(); j++) if (!runCnd(e, e.conds.get(j), j == trigIndex)) { ok = false; break; }
+                    if (!ok) { unsnap(snap); break; }
+                    runActions(e, 0); unsnap(snap);
+                }
+                return;
+            }
+            while (lp.next()) {
+                boolean ok = true;
+                for (int j = L + 1; j < e.conds.size(); j++) if (!runCnd(e, e.conds.get(j), j == trigIndex)) { ok = false; break; }
+                if (ok) runActions(e, 0);
+                lp.iterEnd();
+                unsnap(snap);
+            }
+        } finally { loops.pop(); }
+    }
+
+    public void queue(int objType, String fnName, Object... payload) { queued.add(new Object[]{objType, fnName, payload}); }
+
+    /** Runs actions from index 'from' and then the sub-events. */
+    private void runActions(Event e, int from) {
+        Event savedEv = curEvent; int savedIdx = curActIndex;
+        for (int i = from; i < e.acts.size(); i++) {
+            curEvent = e; curActIndex = i;
+            long pt = prof == null ? 0 : System.nanoTime();
+            boolean susp = runAct(e, e.acts.get(i));
+            if (prof != null) profAdd("A " + fn[e.acts.get(i).func], pt);
+            if (susp) { curEvent = savedEv; curActIndex = savedIdx; return; }   // Wait: continue later
+        }
+        curEvent = savedEv; curActIndex = savedIdx;
+        boolean savedElse = elseRan;
+        for (Event s : e.subs) { runBlock(s, -1); }
+        elseRan = savedElse;
+    }
+
+    private boolean runCnd(Event e, Cnd c, boolean asTrigger) {
+        String name = fn[c.func];
+        if (removedF[c.func]) return false;
+        if (c.objType == -1) {                                              // system condition
+            ownerType = -1;
+            if (c.hot == 0) c.hot = (byte) (name.equals("system.cnds.CompareVar") ? 1 : name.equals("system.cnds.Else") ? 2 : name.equals("system.cnds.IsGroupActive") ? 3 : -1);
+            if (name.equals("system.cnds.PickRandom")) {                      // picks one random instance of the object (like the original)
+                Object[] pa = evalParams(c.params, -1); GameData.Type pt = data.types.get((int) Values.num(pa[0]));
+                List<GameData.Inst> cand = new ArrayList<GameData.Inst>(); for (GameData.Inst i : (pt.solAll ? pt.live : pt.sol)) if (!i.dead) cand.add(i);
+                if (cand.isEmpty()) return c.inverted;
+                GameData.Inst pick = cand.get(lib.rng.nextInt(cand.size()));
+                pt.solAll = false; pt.sol = new ArrayList<GameData.Inst>(Collections.singletonList(pick)); syncContainer(pt);
+                return !c.inverted;
+            }
+            if (c.hot == 2) return !elseRan != c.inverted;                  // the most frequent conditions skip the big string switch of Lib
+            Object[] a = evalParams(c.params, -1);
+            boolean r;
+            if (c.hot == 1) r = Values.cmp(lookupVar(Values.str(a[0])), (int) Values.num(a[1]), a[2]);
+            else if (c.hot == 3) r = isGroupActive(Values.str(a[0]));
+            else r = lib.cnd(name, null, a, c, asTrigger);
+            return r != c.inverted;
+        }
+        GameData.Type t = data.types.get(c.objType);
+        if (asTrigger && trigInst != null) {                                // trigger with a known instance: select it
+            t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(trigInst));
+            if (t.container != null) syncContainer(t);
+        }
+        List<GameData.Inst> pool = t.solAll ? t.live : t.sol;               // read-only here (conditions replace selection lists, never edit them)
+        if (name.endsWith(".cnds.PickByUID")) {                              // picks the object with the given UID itself (same as the original plugin)
+            double uidv = 0; ownerType = c.objType; solIndex = 0; uidv = Values.num(evalParams(c.params, c.objType)[0]);
+            int uid = (int) uidv;
+            if (c.inverted) {
+                List<GameData.Inst> keep = new ArrayList<GameData.Inst>();
+                for (GameData.Inst i : pool) if (!i.dead && i.uid != uid) keep.add(i);
+                t.solAll = false; t.sol = keep; if (t.container != null) syncContainer(t);
+                return !keep.isEmpty();
+            }
+            GameData.Inst hit = uidMap.get(uid);
+            if (hit == null || hit.dead) return false;
+            if (!t.solAll && !t.sol.contains(hit)) return false;
+            boolean typeOk = hit.type == t || hit.type.families.contains(t);
+            if (!typeOk) return false;
+            t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(hit));
+            if (t.container != null) syncContainer(t);
+            return true;
+        }
+        if (lib.isPicker(name)) {                                           // collisions, distance picks, line of sight: pickCnd handles c.inverted directly
+            ownerType = c.objType; solIndex = 0;
+            return lib.pickCnd(name, t, pool, evalParams(c.params, c.objType), c);
+        }
+        if (c.isStatic || Lib.isSingleton(t.plugin) || pool.isEmpty() && asTrigger) {    // evaluated once, not per instance
+            ownerType = c.objType; solIndex = 0;
+            Object[] a = evalParams(c.params, c.objType);
+            GameData.Inst one = pool.isEmpty() ? null : pool.get(0);
+            boolean r = objCnd(name, c, one, a, asTrigger);
+            return r != c.inverted;
+        }
+        List<GameData.Inst> kept = new ArrayList<GameData.Inst>();
+        if (c.pure == 0) { boolean v = false; for (Param p : c.params) if (varies(p, c.objType) || impureParam(p)) v = true; c.pure = (byte) (v ? 2 : 1); }
+        Object[] hoisted = null;
+        if (c.pure == 1 && !pool.isEmpty()) { ownerType = c.objType; solIndex = 0; hoisted = evalParams(c.params, c.objType); }   // parameters are the same for every instance: evaluate once
+        for (int i = 0, n = pool.size(); i < n; i++) {
+            GameData.Inst in = pool.get(i); if (in.dead) continue;
+            ownerType = c.objType; solIndex = i;
+            Object[] a = hoisted != null ? hoisted : evalParams(c.params, c.objType);
+            if (objCnd(name, c, in, a, asTrigger) != c.inverted) kept.add(in);
+        }
+        if (lib.picksItself(name)) { return !t.sol.isEmpty() || t.solAll && !t.live.isEmpty(); }   // PickByUID & co. set the SOL themselves
+        t.solAll = false; t.sol = kept;
+        if (t.container != null) syncContainer(t);
+        return !kept.isEmpty();
+    }
+
+    /** @return true if the action asked to suspend the event (Wait). */
+    /** Object condition; the most frequent ones are dispatched without the big string switch of Lib. */
+    private boolean objCnd(String name, Cnd c, GameData.Inst in, Object[] a, boolean trig) {
+        if (c.hot == 0) c.hot = (byte) (name.equals("Arr.cnds.CompareXY") ? 4 : name.equals("Function.cnds.OnFunction") ? 5 : name.endsWith(".cnds.CompareInstanceVar") ? 6 : -1);
+        if (c.hot > 0) return lib.cndHot(c.hot, in, a, trig);
+        return lib.cnd(name, in, a, c, trig);
+    }
+    private boolean runAct(Event e, Act a) {
+        String name = fn[a.func];
+        if (removedF[a.func]) return false;
+        if (a.objType == -1) {
+            ownerType = -1;
+            if (a.hot == 0) a.hot = (byte) (name.equals("system.acts.SetVar") ? 1 : -1);
+            Object[] p = evalParams(a.params, -1);
+            if (a.hot == 1) { String nm = Values.str(p[0]); Object cur = lookupVar(nm); setVar(nm, p[1] instanceof String || cur instanceof String ? (Object) Values.str(p[1]) : (Object) Values.num(p[1])); return false; }
+            return lib.act(name, null, p, a, e);
+        }
+        GameData.Type t = data.types.get(a.objType);
+        List<GameData.Inst> pool = t.solAll ? t.live : t.sol;
+        if (a.varies == 0) { boolean v = false; for (Param p : a.params) if (varies(p, a.objType)) v = true; a.varies = (byte) (v ? 2 : 1); }
+        boolean varies = a.varies == 2;
+        Object[] shared = null;
+        if (Lib.isSingleton(t.plugin) || pool.isEmpty() && !Lib.actsWithoutInstance(name)) {
+            if (pool.isEmpty() && !Lib.isSingleton(t.plugin)) return false;                // nothing selected: nothing to do
+            ownerType = a.objType; solIndex = 0;
+            return lib.act(name, pool.isEmpty() ? null : pool.get(0), evalParams(a.params, a.objType), a, e);
+        }
+        for (int i = 0, n = pool.size(); i < n; i++) {
+            GameData.Inst in = pool.get(i); if (in.dead) continue;
+            Object[] p;
+            if (varies || shared == null) { ownerType = a.objType; solIndex = i; p = evalParams(a.params, a.objType); if (!varies) shared = p; } else p = shared;
+            ownerType = a.objType;
+            lib.act(name, in, p, a, e);
+        }
+        return false;
+    }
+
+    /** True when a parameter reads anything but literals, event variables and arithmetic (objects, system functions such as random). */
+    private boolean impureParam(Param p) {
+        if (p.expr != null) return impureExpr(p.expr);
+        if (p.sub != null) for (Param q : p.sub) if (impureParam(q)) return true;
+        return false;
+    }
+    private boolean impureExpr(Expr x) {
+        if (x == null) return false;
+        switch (x.type) {
+            case EventModel.X_INT: case EventModel.X_FLOAT: case EventModel.X_STRING: case EventModel.X_EVENTVAR: return false;
+            case EventModel.X_SYSTEM: case EventModel.X_OBJECT: case EventModel.X_BEHAVIOR: case EventModel.X_INSTVAR: return true;
+            default: return impureExpr(x.a) || impureExpr(x.b) || impureExpr(x.c);
+        }
+    }
+    private boolean varies(Param p, int owner) {
+        if (p.expr != null) return exprVaries(p.expr, owner);
+        if (p.sub != null) for (Param q : p.sub) if (varies(q, owner)) return true;
+        return false;
+    }
+    private boolean exprVaries(Expr x, int owner) {
+        if (x == null) return false;
+        if ((x.type == EventModel.X_OBJECT || x.type == EventModel.X_INSTVAR || x.type == EventModel.X_BEHAVIOR) && x.objType == owner && x.instance == null) return true;
+        if (x.type == EventModel.X_SYSTEM) { String n = fn[x.func]; if (n.equals("system.exps.random") || n.equals("system.exps.choose")) return true; }
+        if (exprVaries(x.a, owner) || exprVaries(x.b, owner) || exprVaries(x.c, owner) || exprVaries(x.instance, owner)) return true;
+        for (Expr q : x.args) if (exprVaries(q, owner)) return true;
+        return false;
+    }
+
+    // ------------------------------------------------------------------ SOL helpers
+    static final class Snap { GameData.Type[] t; List<GameData.Inst>[] sol; boolean[] all; }
+    private static final Snap EMPTY_SNAP = new Snap();
+    @SuppressWarnings("unchecked")
+    private Snap snap(int[] types) {
+        if (types.length == 0) return EMPTY_SNAP;
+        Snap s = new Snap(); s.t = new GameData.Type[types.length]; s.sol = new List[types.length]; s.all = new boolean[types.length];
+        for (int k = 0; k < types.length; k++) { GameData.Type ty = data.types.get(types[k]); s.t[k] = ty; s.sol[k] = ty.sol; s.all[k] = ty.solAll; }   // selection lists are replaced, never edited, so no copy is needed
+        return s;
+    }
+    private void unsnap(Snap s) {
+        if (s.t == null) return;
+        for (int k = 0; k < s.t.length; k++) { GameData.Type ty = s.t[k]; ty.sol = s.sol[k]; ty.solAll = s.all[k];
+            if (!ty.solAll) for (int j = ty.sol.size() - 1; j >= 0; j--) if (ty.sol.get(j).dead) ty.sol.remove(j); }
+    }
+    private Map<GameData.Type, List<GameData.Inst>> snapshot(int[] types) {
+        Map<GameData.Type, List<GameData.Inst>> m = new HashMap<GameData.Type, List<GameData.Inst>>();
+        for (int t : types) { GameData.Type ty = data.types.get(t); m.put(ty, new ArrayList<GameData.Inst>(ty.sol)); }
+        return m;
+    }
+    private Map<GameData.Type, Boolean> snapshotAll(int[] types) {
+        Map<GameData.Type, Boolean> m = new HashMap<GameData.Type, Boolean>();
+        for (int t : types) { GameData.Type ty = data.types.get(t); m.put(ty, ty.solAll); }
+        return m;
+    }
+    private void restore(Map<GameData.Type, List<GameData.Inst>> s, Map<GameData.Type, Boolean> all) {
+        for (Map.Entry<GameData.Type, List<GameData.Inst>> en : s.entrySet()) {
+            GameData.Type t = en.getKey(); t.sol = en.getValue(); t.solAll = all.get(t);
+            if (!t.solAll) for (Iterator<GameData.Inst> it = t.sol.iterator(); it.hasNext();) if (it.next().dead) it.remove();
+        }
+    }
+    /** First living picked instance (no allocation). */
+    public GameData.Inst pickFirst(GameData.Type t) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (!i.dead) return i; } return null; }
+    public int pickCount(GameData.Type t) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; int c = 0; for (int k = 0; k < l.size(); k++) if (!l.get(k).dead) c++; return c; }
+    public GameData.Inst pickAt(GameData.Type t, int idx) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; int c = 0; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (i.dead) continue; if (c++ == idx) return i; } return null; }
+    public List<GameData.Inst> picked(GameData.Type t) {
+        List<GameData.Inst> r = new ArrayList<GameData.Inst>();
+        for (GameData.Inst i : t.solAll ? t.live : t.sol) if (!i.dead) r.add(i);
+        return r;
+    }
+
+    // ------------------------------------------------------------------ Wait
+    public void addWait(double seconds, Event e, int nextAct) {
+        Wait w = new Wait(); w.until = time + seconds; w.e = e; w.nextAct = nextAct;
+        for (int t : e.solTypes) { GameData.Type ty = data.types.get(t); w.sol.put(ty, new ArrayList<GameData.Inst>(picked(ty))); }
+        w.scope = scopes.isEmpty() ? null : new HashMap<String, Object>(scopes.peek());
+        waits.add(w);
+    }
+    private void resumeWaits() {
+        for (Wait w : new ArrayList<Wait>(waits)) {
+            if (time < w.until) continue;
+            waits.remove(w);
+            Snap before = snap(w.e.solTypes);                         // the resumed event must not leak its selection into other events
+            for (Map.Entry<GameData.Type, List<GameData.Inst>> en : w.sol.entrySet()) {
+                en.getKey().solAll = false; List<GameData.Inst> l = new ArrayList<GameData.Inst>(); for (GameData.Inst i : en.getValue()) if (!i.dead) l.add(i); en.getKey().sol = l;
+            }
+            boolean pushed = false; if (w.scope != null) { scopes.push(w.scope); pushed = true; }
+            try { runActions(w.e, w.nextAct); } finally { if (pushed) scopes.pop(); unsnap(before); }
+            clearDeathRow();
+        }
+    }
+
+    // ------------------------------------------------------------------ objects
+    public GameData.Inst create(GameData.Type t, String layerName, double x, double y) {
+        if (t.isFamily) { if (t.members.isEmpty()) return null; t = t.members.get(lib.rng.nextInt(t.members.size())); }
+        GameData.Inst main = allocInst(t, layerName, x, y);
+        if (main == null) return null;
+        List<GameData.Inst> group = null;
+        if (t.container != null) {
+            group = new ArrayList<GameData.Inst>(t.container.size());
+            group.add(main);
+            for (GameData.Type o : t.container) if (o != t) {
+                GameData.Inst p = allocInst(o, layerName, x, y);
+                if (p != null) group.add(p);
+            }
+            for (int k = 0; k < group.size(); k++) group.get(k).partners = group;
+        }
+        // Set SOL for main, all container partners, and their families BEFORE firing OnCreated (exact c2runtime.js)
+        selectCreated(main);
+        if (group != null) {
+            for (int k = 1; k < group.size(); k++) selectCreated(group.get(k));
+            syncContainer(t);
+            for (int fk = 0; fk < t.families.size(); fk++) {
+                GameData.Type ft = t.families.get(fk);
+                ft.solAll = false; ft.sol = new ArrayList<GameData.Inst>(Collections.singletonList(main));
+            }
+        }
+        // Fire OnCreated only after the entire container is allocated and linked
+        lib.fireCreated(main);
+        if (group != null) {
+            for (int k = 1; k < group.size(); k++) lib.fireCreated(group.get(k));
+            selectCreated(main);
+            syncContainer(t);
+            for (int fk = 0; fk < t.families.size(); fk++) {
+                GameData.Type ft = t.families.get(fk);
+                ft.solAll = false; ft.sol = new ArrayList<GameData.Inst>(Collections.singletonList(main));
+            }
+        }
+        return main;
+    }
+    private void selectCreated(GameData.Inst i) {
+        GameData.Type t = i.type;
+        t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(i));
+        for (int fk = 0; fk < t.families.size(); fk++) {
+            GameData.Type ft = t.families.get(fk);
+            ft.solAll = false; ft.sol = new ArrayList<GameData.Inst>(Collections.singletonList(i));
+        }
+    }
+    private GameData.Inst allocInst(GameData.Type t, String layerName, double x, double y) {
+        GameData.Inst tpl = defaults.get(t);
+        GameData.Inst i = tpl != null ? tpl.copy() : new GameData.Inst();
+        i.type = t; i.uid = nextUid++; i.x = x; i.y = y; i.dead = false; i.visible = tpl != null ? tpl.visible : true;     // created objects start with the template's "initially visible"
+        if (tpl == null) { i.w = 32; i.h = 32; i.opacity = 1; i.hx = i.hy = 0.5; }
+        GameData.Layer ly = null;
+        for (GameData.Layer l : layout.layers) if (l.name.equalsIgnoreCase(layerName)) ly = l;
+        if (ly == null) { int idx = (int) Values.num(layerName); ly = layout.layers.get(Math.max(0, Math.min(layout.layers.size() - 1, idx))); }
+        i.layer = ly; ly.insts.add(i); addLive(i); if (solidTypes.contains(t)) lib.markSolidGridDirty();
+        uidMap.put(i.uid, i);
+        lib.initCreated(i);
+        return i;
+    }
+    private final Set<GameData.Inst> destroyingSet = Collections.newSetFromMap(new IdentityHashMap<GameData.Inst, Boolean>());
+    public void destroy(GameData.Inst i) {
+        if (i == null || i.dead || !destroyingSet.add(i)) return;
+        try {
+            if (i.type.plugin == GameData.P_SPRITE) fire(i.type.index, "Sprite.cnds.OnDestroyed", i);
+        } finally {
+            destroyingSet.remove(i);
+        }
+        i.dead = true;
+        deathRow.add(i);
+        if (solidTypes.contains(i.type)) lib.markSolidGridDirty();
+        if (i.partners != null) {
+            for (GameData.Inst p : new ArrayList<GameData.Inst>(i.partners)) {
+                if (!p.dead && !destroyingSet.contains(p)) destroy(p);
+            }
+        }
+        if (i.type.families.contains(data.types.get(941)) && i.vars.length > 1) {
+            int euid = (int) Values.num(i.vars[1]);
+            if (euid > 0) {
+                GameData.Inst eye = uidMap.get(euid);
+                if (eye != null && !eye.dead && !destroyingSet.contains(eye)) {
+                    int eti = eye.type.index;
+                    if (eti == 247 || eti == 714 || eti == 270 || eti == 393 || eti == 713) destroy(eye);
+                }
+            }
+        }
+    }
+    private void clearDeathRow() {
+        if (deathRow.isEmpty()) return;
+        for (GameData.Inst i : deathRow) { removeLive(i); uidMap.remove(i.uid); if (i.layer != null) i.layer.insts.remove(i); }
+        deathRow.clear();
+    }
+    /** Adds an instance to its type and to every family of the type (family lists hold the instances of all members). */
+    void addLive(GameData.Inst i) { i.type.live.add(i); for (int k = 0; k < i.type.families.size(); k++) i.type.families.get(k).live.add(i); }
+    void removeLive(GameData.Inst i) {
+        i.type.live.remove(i); i.type.sol.remove(i);
+        for (int k = 0; k < i.type.families.size(); k++) { GameData.Type f = i.type.families.get(k); f.live.remove(i); f.sol.remove(i); }
+        if (i.type.container != null) for (GameData.Type c : i.type.container) c.sol.remove(i);
+    }
+    public GameData.Inst byUid(int uid) { GameData.Inst i = uidMap.get(uid); return i == null || i.dead ? null : i; }
+
+    // ------------------------------------------------------------------ parameters + expressions
+    Object[] evalParams(List<Param> ps, int owner) {
+        Object[] r = new Object[ps.size()];
+        for (int i = 0; i < r.length; i++) r[i] = evalParam(ps.get(i));
+        return r;
+    }
+    private Object evalParam(Param p) {
+        switch (p.type) {
+            case EventModel.P_NUMBER: case EventModel.P_STRING: case EventModel.P_ANY: case EventModel.P_LAYER: return eval(p.expr);
+            case EventModel.P_VARIADIC: { Object[] r = new Object[p.sub.size()]; for (int i = 0; i < r.length; i++) r[i] = evalParam(p.sub.get(i)); return r; }
+            default: return p.raw;
+        }
+    }
+    public Object lookupVar(String name) {
+        if (scopes.isEmpty()) return globals.get(name);
+        for (Map<String, Object> s : scopes) if (s.containsKey(name)) return s.get(name);
+        return globals.get(name);
+    }
+    public void setVar(String name, Object v) {
+        if (scopes.isEmpty()) { globals.put(name, v); return; }
+        for (Map<String, Object> s : scopes) if (s.containsKey(name)) { s.put(name, v); return; }
+        globals.put(name, v);
+    }
+
+    public Object eval(Expr x) {
+        switch (x.type) {
+            case EventModel.X_INT: case EventModel.X_FLOAT: case EventModel.X_STRING: return x.value;
+            case EventModel.X_NEG: return -Values.num(eval(x.a));
+            case EventModel.X_COND: return Values.num(eval(x.a)) != 0 ? eval(x.b) : eval(x.c);
+            case EventModel.X_EVENTVAR: { Object v = lookupVar(x.name); return v == null ? (Object) 0.0 : v; }
+            case EventModel.X_SYSTEM: { Object[] a = new Object[x.args.size()]; for (int i = 0; i < a.length; i++) a[i] = eval(x.args.get(i)); return lib.sysExp(fn[x.func], a); }
+            case EventModel.X_OBJECT: case EventModel.X_BEHAVIOR: case EventModel.X_INSTVAR: return objExp(x);
+            default: {
+                Object a = eval(x.a), b = eval(x.b);
+                switch (x.type) {
+                    case EventModel.X_ADD: return (a instanceof String || b instanceof String) ? (Object) (Values.str(a) + Values.str(b)) : (Object) (Values.num(a) + Values.num(b));
+                    case EventModel.X_SUB: return Values.num(a) - Values.num(b);
+                    case EventModel.X_MUL: return Values.num(a) * Values.num(b);
+                    case EventModel.X_DIV: return Values.num(a) / Values.num(b);
+                    case EventModel.X_MOD: return Values.num(a) % Values.num(b);
+                    case EventModel.X_POW: return Math.pow(Values.num(a), Values.num(b));
+                    case EventModel.X_AND: return (a instanceof String || b instanceof String) ? (Object) (Values.str(a) + Values.str(b)) : (Object) (Values.num(a) != 0 && Values.num(b) != 0 ? 1.0 : 0.0);
+                    case EventModel.X_OR: return Values.num(a) != 0 || Values.num(b) != 0 ? 1.0 : 0.0;
+                    case EventModel.X_EQ: return Values.cmp(a, 0, b) ? 1.0 : 0.0;
+                    case EventModel.X_NE: return Values.cmp(a, 1, b) ? 1.0 : 0.0;
+                    case EventModel.X_LT: return Values.cmp(a, 2, b) ? 1.0 : 0.0;
+                    case EventModel.X_LE: return Values.cmp(a, 3, b) ? 1.0 : 0.0;
+                    case EventModel.X_GT: return Values.cmp(a, 4, b) ? 1.0 : 0.0;
+                    default: return Values.cmp(a, 5, b) ? 1.0 : 0.0;
+                }
+            }
+        }
+    }
+
+    private Object objExp(Expr x) {
+        GameData.Type t = data.types.get(x.objType);
+        GameData.Inst in = null;
+        if (x.instance != null) { int n = pickCount(t); if (n > 0) { int k = (int) Values.num(eval(x.instance)) % n; if (k < 0) k += n; in = pickAt(t, k); } }
+        else if (x.objType == ownerType && solIndex > 0) { int n = pickCount(t); if (n > 0) in = pickAt(t, Math.min(solIndex, n - 1)); }
+        else in = pickFirst(t);
+        if (in == null && !deathRow.isEmpty()) {
+            for (int k = 0; k < deathRow.size(); k++) {
+                GameData.Inst di = deathRow.get(k);
+                if (di.type == t || di.type.families.contains(t)) { in = di; break; }
+            }
+        }
+        if (x.type == EventModel.X_INSTVAR) {
+            int vi = x.varIndex; if (in != null && t.isFamily) { Integer off = in.type.famVarOff.get(t); if (off != null) vi += off; }
+            if (in == null || vi >= in.vars.length) return x.returnsString ? (Object) "" : (Object) 0.0;
+            return in.vars[vi];
+        }
+        Object[] a = new Object[x.args.size()];
+        int so = ownerType, ss = solIndex;                  // argument expressions must not disturb the instance being read
+        for (int i = 0; i < a.length; i++) a[i] = eval(x.args.get(i));
+        ownerType = so; solIndex = ss;
+        Object r = lib.objExp(fn[x.func], t, in, a, x.name);
+        return r == null ? (x.returnsString ? (Object) "" : (Object) 0.0) : r;
+    }
+
+    void note(String what) { Integer n = missing.get(what); missing.put(what, n == null ? 1 : n + 1); }
+}

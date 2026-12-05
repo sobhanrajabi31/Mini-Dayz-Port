@@ -1,0 +1,237 @@
+package com.minidayz.port;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Reads the exported Construct 2 project (data.js) into plain Java objects. */
+public final class GameData {
+    /** Plugin indices as ordered in cr.getObjectRefTable() of the exported runtime. */
+    public static final int P_NINEPATCH = 0, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
+            P_TEXTBOX = 16, P_TEXT = 17, P_PARTICLES = 18, P_SPRITE = 19;
+
+    public static final class Frame {
+        public String file; public int ox, oy, w, h; public double hx, hy, dur = 1;
+        public double[] poly;                                             // collision polygon: x,y pairs relative to the hotspot, in units of the object size (null = box)
+        public List<Object[]> pts = new ArrayList<Object[]>();        // image points: {name, x, y} (normalised)
+    }
+    public static final class Type {
+        public String name; public int plugin; public String tex;   // texture file for TiledBg/NinePatch/Tilemap
+        public double[][] tilePolys;                                      // Tilemap: collision polygon per tile id (x,y pairs normalised to the tile), null = none
+        public boolean isFamily; public int varCount;                    // Construct 2 families: shared events/behaviours/variables for several object types
+        public final List<Type> members = new ArrayList<Type>(), families = new ArrayList<Type>();
+        public final Map<Type, Integer> famVarOff = new HashMap<Type, Integer>();   // member only: offset of each family's variables in the instance variable array
+        public List<Type> container;                                      // Construct 2 containers: types that are created / destroyed together
+        public List<String> behAll = new ArrayList<String>();             // every behaviour slot of an instance (family behaviours first), aligned with the layout data
+        // ---- engine (phase 3) ----
+        public boolean global;                                          // instances survive layout changes
+        public int[] bk = new int[0];                                   // behaviour kind per behaviour (engine constants)
+        public int index, instVarCount; public List<String> behaviors = new ArrayList<String>();
+        public List<String> behaviorKinds = new ArrayList<String>();   // refs-table name of each behaviour
+        public final List<Inst> live = new ArrayList<Inst>();           // living instances
+        public boolean solAll = true; public List<Inst> sol = new ArrayList<Inst>();  // selected-object list
+        public Map<String, List<Frame>> anims = new HashMap<String, List<Frame>>();
+        public Map<String, double[]> animProps = new HashMap<String, double[]>();   // {speed, loop, repeatTo, pingpong}
+        public List<Frame> firstAnim;
+    }
+    public static final class Inst implements Cloneable {
+        public Type type; public int uid;
+        public double x, y, w, h, angle, opacity, hx, hy;
+        public boolean visible = true, collisionsEnabled = true; public String anim; public int frame;
+        // ---- engine (phase 3) ----
+        public Object[] vars = new Object[0]; public Layer layer; public boolean dead; public List<Object> props;
+        public Object textCache;                                          // TextLayout cache (never copied)
+        public List<Inst> partners;                                       // container siblings (created / destroyed together)
+        public double animAcc, animSpeed = -1; public boolean animStopped;      // sprite animation playback state
+        public String acache; public List<Frame> afr; public double[] aap;       // cached animation lookup
+        public java.util.Map<String, double[]> beh = new java.util.HashMap<String, double[]>();   // behaviour state by behaviour name
+        public Inst copy() {
+            try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; if (tiles != null) c.tiles = tiles.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
+                  for (java.util.Map.Entry<String, double[]> e : beh.entrySet()) c.beh.put(e.getKey(), e.getValue().clone()); return c;
+            } catch (CloneNotSupportedException e) { throw new RuntimeException(e); }
+        }
+        // Text
+        public String text, font, color; public int halign, valign, lineOffset;
+        // Tilemap
+        public int mapW, mapH, tileW, tileH, tileXOff, tileYOff, tileXSp, tileYSp; public int[] tiles;
+        // NinePatch
+        public int mL, mR, mT, mB;
+    }
+    public static final class Layer {
+        public String name; public boolean visible; public double opacity, parallaxX, parallaxY, zoomRate; public double scale = 1;   // scale: SetLayerScale (the game scales its GUI layers on small screens)
+        public List<Inst> insts = new ArrayList<Inst>();
+    }
+    public static final class Layout {
+        public String name, sheet; public int w, h; public List<Layer> layers = new ArrayList<Layer>(); public List<Inst> nonWorld = new ArrayList<Inst>();
+        public Layout copy() {
+            Layout l = new Layout(); l.name = name; l.sheet = sheet; l.w = w; l.h = h;
+            for (Layer y : layers) { Layer n = new Layer(); n.name = y.name; n.visible = y.visible; n.opacity = y.opacity; n.parallaxX = y.parallaxX; n.parallaxY = y.parallaxY; n.zoomRate = y.zoomRate; n.scale = y.scale;
+                for (Inst i : y.insts) { Inst c = i.copy(); c.layer = n; n.insts.add(c); } l.layers.add(n); }
+            for (Inst i : nonWorld) l.nonWorld.add(i.copy());
+            return l;
+        }
+    }
+
+    public final List<Type> types = new ArrayList<Type>();
+    public final List<Layout> layouts = new ArrayList<Layout>();
+    /** Design ("original") size of the project; the parallax origin is its centre. */
+    public int designW = 1024, designH = 768;
+
+    public static GameData parse(String dataJs) { return parse(Json.parseEmbedded(dataJs)); }
+
+    @SuppressWarnings("unchecked")
+    public static GameData parse(Object rootObj) {
+        Map<String, Object> root = (Map<String, Object>) rootObj;
+        List<Object> pm = (List<Object>) root.get("project");
+        GameData d = new GameData();
+        d.designW = i(pm.get(10)); d.designH = i(pm.get(11));
+        for (Object o : (List<Object>) pm.get(3)) {
+            List<Object> t = (List<Object>) o;
+            Type ty = new Type();
+            ty.name = (String) t.get(0); ty.plugin = i(t.get(1));
+            if (t.size() > 13 && t.get(13) instanceof List) { List<Object> tp = (List<Object>) t.get(13); ty.tilePolys = new double[tp.size()][];
+                for (int q = 0; q < tp.size(); q++) if (tp.get(q) instanceof List) { List<Object> pl = (List<Object>) tp.get(q); double[] arr = new double[pl.size()]; for (int r = 0; r < arr.length; r++) arr[r] = n(pl.get(r)); if (arr.length >= 6) ty.tilePolys[q] = arr; } } ty.isFamily = truthy(t.get(2)); ty.varCount = t.get(3) instanceof List ? ((List<Object>) t.get(3)).size() : 0; ty.index = d.types.size(); ty.instVarCount = i(t.get(4)); ty.global = t.size() > 9 && Boolean.TRUE.equals(t.get(9));
+            if (t.size() > 8 && t.get(8) instanceof List) for (Object bo : (List<Object>) t.get(8)) { List<Object> b = (List<Object>) bo; ty.behaviors.add((String) b.get(0)); ty.behaviorKinds.add(String.valueOf(i(b.get(1)))); }
+            ty.behAll.addAll(ty.behaviors);
+            if (t.size() > 6 && t.get(6) instanceof List) ty.tex = (String) ((List<Object>) t.get(6)).get(0);
+            if (ty.plugin == P_SPRITE && t.get(7) instanceof List) {
+                for (Object ao : (List<Object>) t.get(7)) {
+                    List<Object> a = (List<Object>) ao;
+                    List<Frame> frames = new ArrayList<Frame>();
+                    for (Object fo : (List<Object>) a.get(7)) {
+                        List<Object> f = (List<Object>) fo;
+                        Frame fr = new Frame();
+                        fr.file = (String) f.get(0); fr.ox = i(f.get(2)); fr.oy = i(f.get(3));
+                        fr.w = i(f.get(4)); fr.h = i(f.get(5)); fr.hx = n(f.get(7)); fr.hy = n(f.get(8)); fr.dur = n(f.get(6));
+                        if (f.size() > 9 && f.get(9) instanceof List) for (Object po : (List<Object>) f.get(9)) { List<Object> pp = (List<Object>) po; fr.pts.add(new Object[]{pp.get(0), n(pp.get(1)), n(pp.get(2))}); }
+                        if (f.size() > 10 && f.get(10) instanceof List && ((List<Object>) f.get(10)).size() >= 6) { List<Object> pl = (List<Object>) f.get(10); fr.poly = new double[pl.size()]; for (int q = 0; q < fr.poly.length; q++) fr.poly[q] = n(pl.get(q)); }
+                        frames.add(fr);
+                    }
+                    ty.anims.put((String) a.get(0), frames);
+                    ty.animProps.put((String) a.get(0), new double[]{n(a.get(1)), a.get(2) instanceof Boolean ? (((Boolean) a.get(2)) ? 1 : 0) : n(a.get(2)), n(a.get(4)), a.get(5) instanceof Boolean ? (((Boolean) a.get(5)) ? 1 : 0) : n(a.get(5))});
+                    if (ty.firstAnim == null) ty.firstAnim = frames;
+                }
+            }
+            d.types.add(ty);
+        }
+        // ---- families: members get the family behaviours (first) and variables (first, in family order)
+        if (pm.size() > 4 && pm.get(4) instanceof List) for (Object fo : (List<Object>) pm.get(4)) {
+            List<Object> f = (List<Object>) fo; Type ft = d.types.get(i(f.get(0)));
+            for (int k = 1; k < f.size(); k++) { Type mt = d.types.get(i(f.get(k))); mt.families.add(ft); ft.members.add(mt); }
+        }
+        for (Type mt : d.types) {
+            if (mt.isFamily || mt.families.isEmpty()) continue;
+            List<String> names = new ArrayList<String>(), kinds = new ArrayList<String>(), all = new ArrayList<String>(); int off = 0;
+            for (Type ft : mt.families) {
+                mt.famVarOff.put(ft, off); off += ft.varCount;
+                for (int b = 0; b < ft.behaviors.size(); b++) { all.add(ft.behaviors.get(b)); if (!names.contains(ft.behaviors.get(b))) { names.add(ft.behaviors.get(b)); kinds.add(ft.behaviorKinds.get(b)); } }
+            }
+            for (int b = 0; b < mt.behaviors.size(); b++) { all.add(mt.behaviors.get(b)); if (!names.contains(mt.behaviors.get(b))) { names.add(mt.behaviors.get(b)); kinds.add(mt.behaviorKinds.get(b)); } }
+            mt.behaviors = names; mt.behaviorKinds = kinds; mt.behAll = all;
+        }
+        // ---- containers
+        if (pm.size() > 28 && pm.get(28) instanceof List) for (Object co : (List<Object>) pm.get(28)) {
+            List<Type> group = new ArrayList<Type>(); for (Object k : (List<Object>) co) group.add(d.types.get(i(k)));
+            for (Type ct : group) ct.container = group;
+        }
+        for (Object lo : (List<Object>) pm.get(5)) {
+            List<Object> lm = (List<Object>) lo;
+            Layout l = new Layout();
+            l.name = (String) lm.get(0); l.w = i(lm.get(1)); l.h = i(lm.get(2)); l.sheet = (String) lm.get(4);
+            for (Object yo : (List<Object>) lm.get(6)) {
+                List<Object> ym = (List<Object>) yo;
+                Layer ly = new Layer();
+                ly.name = (String) ym.get(0); ly.visible = Boolean.TRUE.equals(ym.get(3));
+                ly.parallaxX = n(ym.get(6)); ly.parallaxY = n(ym.get(7)); ly.opacity = n(ym.get(8)); ly.zoomRate = n(ym.get(11));
+                for (Object io : (List<Object>) ym.get(14)) {
+                    List<Object> im = (List<Object>) io;
+                    List<Object> wm = (List<Object>) im.get(0);
+                    Inst in = new Inst();
+                    in.type = d.types.get(i(im.get(1))); in.uid = i(im.get(2));
+                    in.vars = vars(im.size() > 3 ? im.get(3) : null);
+                    if (im.size() > 4 && im.get(4) instanceof List) { List<Object> bl = (List<Object>) im.get(4);
+                        for (int bi = 0; bi < bl.size() && bi < in.type.behAll.size(); bi++) { List<Object> bp = (List<Object>) bl.get(bi); double[] arr = new double[bp.size()];
+                            for (int k = 0; k < arr.length; k++) arr[k] = bp.get(k) instanceof Double ? (Double) bp.get(k) : bp.get(k) instanceof Boolean ? (((Boolean) bp.get(k)) ? 1 : 0) : 0; if (!in.beh.containsKey(in.type.behAll.get(bi))) in.beh.put(in.type.behAll.get(bi), arr); } }
+                    in.x = n(wm.get(0)); in.y = n(wm.get(1)); in.w = n(wm.get(3)); in.h = n(wm.get(4));
+                    in.angle = n(wm.get(6)); in.opacity = n(wm.get(7)); in.hx = n(wm.get(8)); in.hy = n(wm.get(9));
+                    List<Object> pr = (im.size() > 5 && im.get(5) instanceof List) ? (List<Object>) im.get(5) : null;
+                    if (pr != null) switch (in.type.plugin) {
+                        case P_SPRITE:   // [invisible, animation, frame, collisions]
+                            in.visible = i(pr.get(0)) == 0; in.anim = (String) pr.get(1); in.frame = i(pr.get(2));
+                            if ((in.anim == null || !in.type.anims.containsKey(in.anim)) && !in.type.anims.isEmpty()) {
+                                in.anim = in.type.anims.keySet().iterator().next();
+                            }
+                            in.collisionsEnabled = pr.size() <= 3 || i(pr.get(3)) != 0; break;
+                        case P_TEXT:     // [text, invisible, font, color, halign, valign, ?, wrap, lineOffset]
+                            in.text = (String) pr.get(0); in.visible = i(pr.get(1)) == 0; in.font = (String) pr.get(2);
+                            in.color = String.valueOf(pr.get(3)); in.halign = i(pr.get(4)); in.valign = i(pr.get(5));
+                            in.lineOffset = pr.size() > 8 ? i(pr.get(8)) : 0; break;
+                        case P_TILEDBG:  in.visible = i(pr.get(0)) == 0; break;
+                        case P_NINEPATCH: // [left, right, top, bottom, edges, fill, invisible, ?, seamless]
+                            in.mL = i(pr.get(0)); in.mR = i(pr.get(1)); in.mT = i(pr.get(2)); in.mB = i(pr.get(3));
+                            in.visible = i(pr.get(6)) == 0; break;
+                        case P_TILEMAP:  // [invisible, tw, th, xoff, yoff, xsp, ysp, seamless] + wm[13] = [mapw, maph, rle]
+                            in.visible = i(pr.get(0)) == 0; in.tileW = i(pr.get(1)); in.tileH = i(pr.get(2));
+                            in.tileXOff = i(pr.get(3)); in.tileYOff = i(pr.get(4)); in.tileXSp = i(pr.get(5)); in.tileYSp = i(pr.get(6));
+                            if (wm.size() > 13 && wm.get(13) instanceof List) {
+                                List<Object> tm = (List<Object>) wm.get(13);
+                                in.mapW = i(tm.get(0)); in.mapH = i(tm.get(1)); in.tiles = rle((String) tm.get(2), in.mapW * in.mapH);
+                            }
+                            break;
+                        default: break;
+                    }
+                    ly.insts.add(in);
+                }
+                l.layers.add(ly);
+            }
+            if (lm.size() > 7 && lm.get(7) instanceof List) for (Object no : (List<Object>) lm.get(7)) {   // non-world objects: arrays, dictionaries, XML ...
+                List<Object> nm = (List<Object>) no; Inst in = new Inst();
+                in.type = d.types.get(i(nm.get(1))); in.uid = i(nm.get(2)); in.vars = vars(nm.size() > 3 ? nm.get(3) : null);
+                if (nm.size() > 5 && nm.get(5) instanceof List) in.props = (List<Object>) nm.get(5);
+                l.nonWorld.add(in);
+            }
+            d.layouts.add(l);
+        }
+        return d;
+    }
+
+    /** Initial instance variables are stored as [[value], [value], ...]; unwrap them (the list length is the variable count). */
+    @SuppressWarnings("unchecked")
+    static Object[] vars(Object raw) {
+        if (!(raw instanceof List)) return new Object[0];
+        List<Object> l = (List<Object>) raw; Object[] r = new Object[l.size()];
+        for (int k = 0; k < r.length; k++) {
+            Object v = l.get(k);
+            if (v instanceof List) v = ((List<Object>) v).isEmpty() ? null : ((List<Object>) v).get(0);
+            if (v instanceof Boolean) v = ((Boolean) v) ? 1.0 : 0.0;
+            r[k] = v == null ? (Object) 0.0 : v;
+        }
+        return r;
+    }
+
+    /** Run-length decoder for Construct 2 tilemap data ("7x6,7,2x15h,..."). -1 = empty tile. */
+    static int[] rle(String str, int expect) {
+        int[] out = new int[Math.max(expect, 0)]; int n = 0;
+        for (String p : str.split(",")) {
+            int x = p.indexOf('x'); int count = 1; String part = p;
+            if (x > -1) { count = Integer.parseInt(p.substring(0, x)); part = p.substring(x + 1); }
+            int digits = 0; while (digits < part.length() && (Character.isDigit(part.charAt(digits)) || part.charAt(digits) == '-')) digits++;
+            int t = Integer.parseInt(part.substring(0, digits));
+            if (part.indexOf('h') > -1) t |= 0x80000000;
+            if (part.indexOf('v') > -1) t |= 0x40000000;
+            if (part.indexOf('d') > -1) t |= 0x20000000;
+            for (; count > 0 && n < out.length; count--) out[n++] = t;
+        }
+        return out;
+    }
+
+    public Layout layout(String name) {
+        for (Layout l : layouts) if (l.name.equals(name)) return l;
+        return null;
+    }
+
+    static boolean truthy(Object o) { return o != null && !Boolean.FALSE.equals(o) && !(o instanceof Double && ((Double) o) == 0); }
+    private static int i(Object o) { return (int) ((Double) o).doubleValue(); }
+    private static double n(Object o) { return ((Double) o).doubleValue(); }
+}

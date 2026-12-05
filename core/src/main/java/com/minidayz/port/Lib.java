@@ -1,0 +1,2067 @@
+package com.minidayz.port;
+
+import com.minidayz.port.EventModel.*;
+import java.util.*;
+
+/**
+ * Implementation of Construct 2 conditions / actions / expressions, keyed by the original function names
+ * ("system.acts.SetVar", "Sprite.cnds.CompareX", "Bullet.acts.SetSpeed", ...).
+ * Functions not written yet are counted in Engine.missing (skipped; conditions are false).
+ */
+public final class Lib {
+    private final Engine e;
+    public Random rng = System.getProperty("minidayz.seed") != null ? new Random(Long.parseLong(System.getProperty("minidayz.seed"))) : new Random();   // the original uses Math.random(): a different world every game
+    public final Map<String, String> storage = new HashMap<String, String>();     // LocalStorage (persisted by the host app)
+    /** Local persistence provided by the host app (SharedPreferences on Android). Never networked. */
+    public interface Persist { Map<String, String> all(); void put(String k, String v); void remove(String k); void clear(); }
+    public Persist persist;
+    public void usePersist(Persist p) {
+        persist = p; storage.putAll(p.all());
+        // defaults of this port: the tutorial is removed (map is available at once) and the on-screen joystick is the control scheme
+        String[][] defs = {{"Tutorial_map_finished", "1"}, {"gamesav_tutorial", "1"}, {"CONTROLS", "STICK"}};
+        for (String[] d : defs) if (!storage.containsKey(d[0])) { storage.put(d[0], d[1]); p.put(d[0], d[1]); }
+    }
+    public final Map<String, Integer> deferred = new TreeMap<String, Integer>();   // audio / cursor / etc.: accepted, no effect yet
+    private final IdentityHashMap<Cnd, double[]> condState = new IdentityHashMap<Cnd, double[]>();
+    static final int PL_AJAX = 1, PL_AUDIO = 3, PL_BROWSER = 4, PL_KEYBOARD = 6, PL_FUNCTION = 7, PL_LOCALSTORAGE = 9, PL_MOUSE = 10, PL_TOUCH = 11;
+    private String pendingItem;
+    // ---- data objects
+    private static final class ArrS { int cx, cy, cz; Object[] d; int curX, curY, curZ;
+        Object at(int x, int y, int z) { return x < 0 || y < 0 || z < 0 || x >= cx || y >= cy || z >= cz ? (Object) 0.0 : d[(x * cy + y) * cz + z]; }
+        void set(int x, int y, int z, Object v) { if (x >= 0 && y >= 0 && z >= 0 && x < cx && y < cy && z < cz) d[(x * cy + y) * cz + z] = v; }
+        void resize(int nx, int ny, int nz) { Object[] nd = new Object[Math.max(0, nx * ny * nz)]; Arrays.fill(nd, 0.0);
+            for (int x = 0; x < Math.min(nx, cx); x++) for (int y = 0; y < Math.min(ny, cy); y++) for (int z = 0; z < Math.min(nz, cz); z++) nd[(x * ny + y) * nz + z] = d[(x * cy + y) * cz + z];
+            cx = nx; cy = ny; cz = nz; d = nd; } }
+    private final IdentityHashMap<GameData.Inst, ArrS> arrays = new IdentityHashMap<GameData.Inst, ArrS>();
+    private final IdentityHashMap<GameData.Inst, Map<String, Object>> dicts = new IdentityHashMap<GameData.Inst, Map<String, Object>>();
+    private final IdentityHashMap<GameData.Inst, List<String>> listItems = new IdentityHashMap<GameData.Inst, List<String>>();
+    private final IdentityHashMap<GameData.Inst, Integer> listSel = new IdentityHashMap<GameData.Inst, Integer>();
+    private ArrS arr(GameData.Inst in) {
+        if (in == null) return null; ArrS a = arrays.get(in);
+        if (a == null) { a = new ArrS(); a.cx = in.props != null && in.props.size() > 0 ? i(in.props.get(0)) : 1; a.cy = in.props != null && in.props.size() > 1 ? i(in.props.get(1)) : 1; a.cz = in.props != null && in.props.size() > 2 ? i(in.props.get(2)) : 1;
+            a.d = new Object[a.cx * a.cy * a.cz]; Arrays.fill(a.d, 0.0); arrays.put(in, a); }
+        return a;
+    }
+    private Map<String, Object> dict(GameData.Inst in) { Map<String, Object> m = dicts.get(in); if (m == null) { m = new HashMap<String, Object>(); dicts.put(in, m); } return m; }
+    private Object cell(ArrS a, Object[] x, int from) { return a.at(x.length > from ? i(x[from]) : 0, x.length > from + 1 ? i(x[from + 1]) : 0, x.length > from + 2 ? i(x[from + 2]) : 0); }
+    private String lastData = "";
+    private final Map<String, String> ajaxData = new HashMap<String, String>();      // data of each finished local request, by tag
+    private org.w3c.dom.Document xmlDoc;
+    private final Deque<org.w3c.dom.Node> xmlStack = new ArrayDeque<org.w3c.dom.Node>();
+    private final IdentityHashMap<GameData.Inst, Map<String, double[]>> timers = new IdentityHashMap<GameData.Inst, Map<String, double[]>>();
+    /** Construct 2 per-type-behavior lists for LOS custom obstacles and Turret target types (shared across all instances of the type). */
+    private final Map<String, List<GameData.Type>> losObstacles = new HashMap<String, List<GameData.Type>>();
+    private final Map<String, List<GameData.Type>> turretTargets = new HashMap<String, List<GameData.Type>>();
+    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); markSolidGridDirty(); }
+    void saveBehLists(java.io.DataOutputStream o) throws java.io.IOException {
+        o.writeInt(losObstacles.size());
+        for (Map.Entry<String, List<GameData.Type>> en : losObstacles.entrySet()) {
+            o.writeUTF(en.getKey()); o.writeInt(en.getValue().size());
+            for (GameData.Type t : en.getValue()) o.writeInt(t.index);
+        }
+        o.writeInt(turretTargets.size());
+        for (Map.Entry<String, List<GameData.Type>> en : turretTargets.entrySet()) {
+            o.writeUTF(en.getKey()); o.writeInt(en.getValue().size());
+            for (GameData.Type t : en.getValue()) o.writeInt(t.index);
+        }
+    }
+    void loadBehLists(java.io.DataInputStream in) throws java.io.IOException {
+        losObstacles.clear();
+        int nl = in.readInt();
+        for (int k = 0; k < nl; k++) {
+            String key = in.readUTF(); int sz = in.readInt();
+            List<GameData.Type> l = new ArrayList<GameData.Type>(sz);
+            for (int q = 0; q < sz; q++) l.add(e.data.types.get(in.readInt()));
+            losObstacles.put(key, l);
+        }
+        turretTargets.clear();
+        int nt = in.readInt();
+        for (int k = 0; k < nt; k++) {
+            String key = in.readUTF(); int sz = in.readInt();
+            List<GameData.Type> l = new ArrayList<GameData.Type>(sz);
+            for (int q = 0; q < sz; q++) l.add(e.data.types.get(in.readInt()));
+            turretTargets.put(key, l);
+        }
+    }
+
+    /** Port tweak: the whole GUI is drawn this much smaller than the original's own gui_scale. */
+    static final double GUI_EXTRA = 0.98;
+    /** Port tweak: interaction item sub-menu buttons and text are 30% larger for mobile readability. */
+    static final double SUB_MENU_EXTRA = 1.30;
+    private static boolean isSubMenuBox(GameData.Inst in) { return in != null && (in.type.index == 283 || in.type.index == 642); }
+    private static boolean isSubMenuText(GameData.Inst in) { return in != null && (in.type.index == 284 || in.type.index == 643 || in.type.index == 783 || in.type.index == 784); }
+    Lib(Engine e) { this.e = e; }
+    /** Instance variable index of a condition / action; for family objects the family variables sit at an offset in the member. */
+    private int vi(GameData.Inst in, Object idx) {
+        int k = i(idx);
+        if (in != null && e.ownerType >= 0) { GameData.Type o = e.data.types.get(e.ownerType); if (o.isFamily) { Integer off = in.type.famVarOff.get(o); if (off != null) k += off; } }
+        return k;
+    }
+
+    public static boolean isSingleton(int plugin) {
+        return plugin == PL_AJAX || plugin == PL_AUDIO || plugin == PL_BROWSER || plugin == PL_KEYBOARD || plugin == PL_FUNCTION
+                || plugin == PL_LOCALSTORAGE || plugin == PL_MOUSE || plugin == PL_TOUCH;
+    }
+    public static boolean actsWithoutInstance(String fn) { return false; }
+    public boolean picksItself(String fn) { return false; }
+
+    // ---- collisions: oriented boxes (SAT); "on collision" = overlapping now but not on the previous tick
+    private Set<Long> prevPairs = new HashSet<Long>(), curPairs = new HashSet<Long>();
+    void endTick() { Set<Long> t = prevPairs; prevPairs = curPairs; curPairs = t; curPairs.clear(); timerTick2(); }
+
+    public boolean isPicker(String fn) {
+        return fn.equals("Sprite.cnds.OnCollision") || fn.equals("Sprite.cnds.IsOverlapping") || fn.equals("Sprite.cnds.PickDistance") || fn.equals("LOS.cnds.HasLOSToObject");
+    }
+
+    public boolean pickCnd(String fn, GameData.Type t, List<GameData.Inst> pool, Object[] a, Cnd c) {
+        List<GameData.Inst> kept = new ArrayList<GameData.Inst>();
+        switch (fn) {
+            case "Sprite.cnds.PickDistance": {
+                boolean far = i(a[0]) == 1; double px = n(a[1]), py = n(a[2]); GameData.Inst best = null; double bd = far ? -1 : Double.MAX_VALUE;
+                for (GameData.Inst x : pool) { if (x.dead) continue; double d = Math.hypot(x.x - px, x.y - py); if (far ? d > bd : d < bd) { bd = d; best = x; } }
+                if (c.inverted) {
+                    for (GameData.Inst x : pool) if (!x.dead && x != best) kept.add(x);
+                } else if (best != null) {
+                    kept.add(best);
+                }
+                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t); return !kept.isEmpty(); }
+            case "LOS.cnds.HasLOSToObject": {
+                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> others = new ArrayList<GameData.Inst>();
+                List<GameData.Inst> cand = e.picked(ot);
+                for (GameData.Inst x : pool) {
+                    if (x.dead) continue;
+                    double[] p = x.beh.get(c.behavior); if (p == null || p.length < 3) continue;
+                    int obsMode = (int) p[0];
+                    double range = p[1], halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
+                    List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(x.type.index + "|" + c.behavior) : null;
+                    boolean seen = false;
+                    for (int oi = 0, on = cand.size(); oi < on; oi++) {
+                        GameData.Inst o = cand.get(oi);
+                        if (o == x || o.dead || (e.layout != null && e.layout.name.equals("Map") && (o.y < -400 || x.y < -400))) continue;
+                        double dx = o.x - x.x, dy = o.y - x.y;
+                        if (dx * dx + dy * dy > range * range) continue;
+                        if (p[2] < 360.0) {
+                            double ang = Math.atan2(dy, dx);
+                            double diff = Math.abs(Math.atan2(Math.sin(ang - x.angle), Math.cos(ang - x.angle)));
+                            if (diff > halfCone) continue;
+                        }
+                        if (!hasClearRay(x.x, x.y, o.x, o.y, x, o, obsMode, customObs)) continue;
+                        seen = true;
+                        if (!c.inverted && !others.contains(o)) others.add(o);
+                    }
+                    if (seen != c.inverted) kept.add(x);
+                }
+                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t);
+                if (!c.inverted) { ot.solAll = false; ot.sol = others; if (ot.container != null) e.syncContainer(ot); }
+                return !kept.isEmpty(); }
+            default: {                                                     // OnCollision / IsOverlapping
+                GameData.Type ot = e.data.types.get(i(a[0])); boolean onlyNew = fn.endsWith("OnCollision"); List<GameData.Inst> others = new ArrayList<GameData.Inst>();
+                List<GameData.Inst> cand = e.picked(ot);
+                for (GameData.Inst x : pool) { if (x.dead) continue; boolean hit = false;
+                    for (GameData.Inst o : cand) { if (o == x || !overlaps(x, o)) continue;
+                        long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL); curPairs.add(key);
+                        if (onlyNew && prevPairs.contains(key)) continue;
+                        hit = true; if (!c.inverted && !others.contains(o)) others.add(o); }
+                    if (hit != c.inverted) kept.add(x); }
+                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t);
+                if (!c.inverted) { ot.solAll = false; ot.sol = others; if (ot.container != null) e.syncContainer(ot); }
+                return !kept.isEmpty(); }
+        }
+    }
+
+    private static double n(Object o) { return Values.num(o); }
+    private static String s(Object o) { return Values.str(o); }
+    private static int i(Object o) { return (int) Values.num(o); }
+    private void defer(String fn) { Integer c = deferred.get(fn); deferred.put(fn, c == null ? 1 : c + 1); }
+
+    // =================================================================== save / load of plugin data kept outside the instances
+    void saveExtra(java.io.DataOutputStream o, GameData.Inst i) throws java.io.IOException {
+        ArrS a = arrays.get(i); o.writeBoolean(a != null);
+        if (a != null) { o.writeInt(a.cx); o.writeInt(a.cy); o.writeInt(a.cz); o.writeInt(a.curX); o.writeInt(a.curY); o.writeInt(a.curZ); for (Object v : a.d) Engine.putVal(o, v); }
+        Map<String, Object> d = dicts.get(i); o.writeBoolean(d != null);
+        if (d != null) { o.writeInt(d.size()); for (Map.Entry<String, Object> en : d.entrySet()) { o.writeUTF(en.getKey()); Engine.putVal(o, en.getValue()); } }
+        List<String> li = listItems.get(i); o.writeBoolean(li != null);
+        if (li != null) { o.writeInt(li.size()); for (String s : li) o.writeUTF(s); }
+        Integer sel = listSel.get(i); o.writeInt(sel == null ? Integer.MIN_VALUE : sel);
+        Map<String, double[]> tm = timers.get(i); o.writeBoolean(tm != null);
+        if (tm != null) { o.writeInt(tm.size()); for (Map.Entry<String, double[]> en : tm.entrySet()) { o.writeUTF(en.getKey()); o.writeInt(en.getValue().length); for (double v : en.getValue()) o.writeDouble(v); } }
+    }
+    void loadExtra(java.io.DataInputStream in, GameData.Inst i) throws java.io.IOException {
+        if (in.readBoolean()) { ArrS a = new ArrS(); a.cx = in.readInt(); a.cy = in.readInt(); a.cz = in.readInt(); a.curX = in.readInt(); a.curY = in.readInt(); a.curZ = in.readInt();
+            a.d = new Object[a.cx * a.cy * a.cz]; for (int k = 0; k < a.d.length; k++) a.d[k] = Engine.getVal(in); arrays.put(i, a); }
+        if (in.readBoolean()) { Map<String, Object> d = new HashMap<String, Object>(); int n = in.readInt(); for (int k = 0; k < n; k++) { String key = in.readUTF(); d.put(key, Engine.getVal(in)); } dicts.put(i, d); }
+        if (in.readBoolean()) { List<String> li = new ArrayList<String>(); int n = in.readInt(); for (int k = 0; k < n; k++) li.add(in.readUTF()); listItems.put(i, li); }
+        int sel = in.readInt(); if (sel != Integer.MIN_VALUE) listSel.put(i, sel);
+        if (in.readBoolean()) { Map<String, double[]> tm = new HashMap<String, double[]>(); int n = in.readInt(); for (int k = 0; k < n; k++) { String key = in.readUTF(); double[] v = new double[in.readInt()]; for (int q = 0; q < v.length; q++) v[q] = in.readDouble(); tm.put(key, v); } timers.put(i, tm); }
+    }
+    /** Timers store absolute due times; the saved game clock is restored with the state, so nothing has to be shifted. */
+    void fixTimers(double time) { }
+    public String arrDump(GameData.Inst i) { ArrS a = arrays.get(i); if (a == null) return "none"; StringBuilder sb = new StringBuilder(a.cx + "x" + a.cy + "x" + a.cz + "\n"); for (int y = 0; y < a.cy; y++) { for (int x = 0; x < a.cx; x++) sb.append(String.format("%3d", (int) Values.num(a.d[(0 * a.cy + y) * a.cx + x]))); sb.append('\n'); } return sb.toString(); }
+    public void arrReset(GameData.Inst i, int x, int y, int z) { ArrS a = arr(i); a.cx = x; a.cy = y; a.cz = z; a.d = new Object[x * y * z]; Arrays.fill(a.d, 0.0); }
+    void resetState() { arrays.clear(); dicts.clear(); listItems.clear(); listSel.clear(); timers.clear(); condState.clear(); }
+
+    // =================================================================== conditions
+    /** Fast paths of the most frequent object conditions (ids chosen by Engine.objCnd). */
+    boolean cndHot(int hot, GameData.Inst in, Object[] a, boolean trig) {
+        switch (hot) {
+            case 4: { ArrS ar = arr(in); return ar != null && Values.cmp(ar.at(i(a[0]), i(a[1]), 0), i(a[2]), a[3]); }
+            case 5: return trig && e.trigPayload != null && e.trigPayload.length > 0 && s(e.trigPayload[0]).equalsIgnoreCase(s(a[0]));
+            default: { int k = vi(in, a[0]); return in != null && k < in.vars.length && Values.cmp(in.vars[k], i(a[1]), a[2]); }
+        }
+    }
+    public boolean cnd(String fn, GameData.Inst in, Object[] a, Cnd c, boolean trig) {
+        switch (fn) {
+            // ---- system
+            case "system.cnds.OnLayoutStart": case "system.cnds.OnLoadFinished": case "system.cnds.EveryTick": case "system.cnds.OnSaveComplete": case "system.cnds.OnSaveFailed": case "system.cnds.OnLoadComplete": case "system.cnds.OnLoadFailed": return true;
+            case "system.cnds.Else": return !e.elseRan;
+            case "system.cnds.Compare": return Values.cmp(a[0], i(a[1]), a[2]);
+            case "system.cnds.CompareVar": return Values.cmp(e.lookupVar(s(a[0])), i(a[1]), a[2]);
+            case "system.cnds.CompareBetween": return n(a[0]) >= n(a[1]) && n(a[0]) <= n(a[2]);
+            case "system.cnds.PickAll": {
+                GameData.Type pt = e.data.types.get(i(a[0]));
+                pt.solAll = true; pt.sol = new ArrayList<GameData.Inst>();
+                if (pt.container != null) e.syncContainer(pt);
+                return liveCount(pt) > 0; }
+            case "system.cnds.Every": {
+                double[] st = condState.get(c); if (st == null) { st = new double[]{e.time + n(a[0])}; condState.put(c, st); }
+                if (e.time >= st[0]) { st[0] = e.time + n(a[0]); return true; } return false; }
+            case "system.cnds.TriggerOnce": {
+                double[] st = condState.get(c); if (st == null) { st = new double[]{-10}; condState.put(c, st); }
+                boolean first = st[0] < e.tickCount - 1; st[0] = e.tickCount; return first; }
+            case "Tilemap.cnds.CompareTileAt": { int t = Tilemap.get(in, n(a[0]), n(a[1])); if (t != -1) t &= Tilemap.ID_MASK; return Values.cmp((double) t, i(a[2]), a[3]); }
+            case "Tilemap.cnds.CompareTileStateAt": { int t = Tilemap.get(in, n(a[0]), n(a[1])); return (t == -1 ? 0 : (t & Tilemap.FLAGS_MASK)) == Tilemap.flags(i(a[2])); }
+            case "system.cnds.IsGroupActive": return e.isGroupActive(s(a[0]));
+            // ---- function plugin
+            case "Function.cnds.OnFunction": return trig && e.trigPayload != null && e.trigPayload.length > 0 && s(e.trigPayload[0]).equalsIgnoreCase(s(a[0]));
+            case "Function.cnds.CompareParam": { Object[] args = e.currentCallArgs(); int k = (int) Math.floor(n(a[0])); if (args == null || k < 0 || k >= args.length) return false; return Values.cmp(args[k], i(a[1]), a[2]); }
+            // ---- local storage
+            case "LocalStorage.cnds.OnItemGet": return trig && e.trigPayload != null && s(e.trigPayload[0]).equals(s(a[0]));
+            case "LocalStorage.cnds.OnCleared": return trig;
+            case "LocalStorage.cnds.OnItemSet": case "LocalStorage.cnds.OnItemExists": case "LocalStorage.cnds.OnItemMissing":
+                return trig && e.trigPayload != null && s(e.trigPayload[0]).equals(s(a[0]));
+            case "LocalStorage.cnds.CompareValue": { String v = pendingItem == null ? "" : pendingItem; return Values.cmp(v, i(a[0]), a[1]); }
+            case "Browser.cnds.OnPageVisible": case "Browser.cnds.OnPageHidden": case "Browser.cnds.OnBackButton": return trig;
+            case "Keyboard.cnds.OnKey": return false;
+            case "Touch.cnds.OnTouchObject": case "Touch.cnds.OnTapGestureObject": case "Touch.cnds.OnDoubleTapGestureObject": {
+                if (!trig || e.lastTouch == null) return false;
+                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> hit = e.hits(ot, e.lastTouch.x, e.lastTouch.y);
+                if (hit.isEmpty()) return false;
+                if (fn.endsWith("OnTapGestureObject") && e.trace.size() < 400) e.trace.add("TAP on " + ot.name + " (" + hit.size() + " hit, layer " + hit.get(0).layer.name + ")");
+                ot.solAll = false; ot.sol = hit; return true; }
+            case "Touch.cnds.IsTouchingObject": {
+                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> hit = new ArrayList<GameData.Inst>();
+                for (Engine.TouchPt tp : e.touches) for (GameData.Inst x : e.hits(ot, tp.x, tp.y)) if (!hit.contains(x)) hit.add(x);
+                if (hit.isEmpty()) return false; ot.solAll = false; ot.sol = hit; return true; }
+            case "Touch.cnds.OnTapGesture": case "Touch.cnds.OnNthTouchEnd": return trig && (!fn.endsWith("OnNthTouchEnd") || (e.trigPayload != null && e.trigPayload.length > 1 && n(e.trigPayload[1]) == n(a[0])));
+            case "Mouse.cnds.IsOverObject": {                                           // touch screens report the finger as the pointer
+                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> hit = new ArrayList<GameData.Inst>();
+                for (Engine.TouchPt tp : e.touches) for (GameData.Inst x : e.hits(ot, tp.x, tp.y)) if (!hit.contains(x)) hit.add(x);
+                if (hit.isEmpty()) return false; ot.solAll = false; ot.sol = hit; return true; }
+            case "Mouse.cnds.OnAnyClick": return trig;
+            case "Mouse.cnds.OnObjectClicked": {
+                if (!trig || e.trigPayload == null || e.trigPayload.length < 2) return false;
+                if (i(a[0]) != i(e.trigPayload[0]) || i(a[1]) != i(e.trigPayload[1])) return false;
+                GameData.Type ot = e.data.types.get(i(a[2]));
+                List<GameData.Inst> hit = e.hits(ot, e.mouseX, e.mouseY);
+                if (hit.isEmpty()) return false;
+                ot.solAll = false; ot.sol = hit; return true; }
+            case "Touch.cnds.IsInTouch": return !e.touches.isEmpty();
+            case "EightDir.cnds.IsMoving": { double[] st = eightDir(in, c.behavior); return st != null && (Math.abs(st[7]) > 1 || Math.abs(st[8]) > 1); }
+            case "DragnDrop.cnds.IsDragging": { double[] st = in == null ? null : drag(in, c.behavior); return st != null && st[2] != 0; }
+            case "DragnDrop.cnds.OnDragStart": case "DragnDrop.cnds.OnDrop": return trig;
+            case "Arr.cnds.CompareX": { ArrS ar = arr(in); return ar != null && Values.cmp(ar.at(i(a[0]), 0, 0), i(a[1]), a[2]); }
+            case "Arr.cnds.CompareXY": { ArrS ar = arr(in); return ar != null && Values.cmp(ar.at(i(a[0]), i(a[1]), 0), i(a[2]), a[3]); }
+            case "Arr.cnds.CompareCurrent": { ArrS ar = arr(in); return ar != null && Values.cmp(ar.at(ar.curX, ar.curY, ar.curZ), i(a[0]), a[1]); }
+            case "Arr.cnds.CompareSize": { ArrS ar = arr(in); if (ar == null) return false; int ax = i(a[0]); return Values.cmp((double) (ax == 0 ? ar.cx : ax == 1 ? ar.cy : ar.cz), i(a[1]), a[2]); }
+            case "Arr.cnds.Contains": { ArrS ar = arr(in); if (ar == null) return false; for (Object o : ar.d) if (Values.cmp(o, 0, a[0])) return true; return false; }
+            case "Arr.cnds.PickByUID": return in != null && in.uid == i(a[0]);
+            case "Dictionary.cnds.HasKey": return in != null && dict(in).containsKey(s(a[0]));
+            case "List.cnds.CompareSelection": { Integer sel = listSel.get(in); return Values.cmp((double) (sel == null ? -1 : sel), i(a[0]), a[1]); }
+            case "List.cnds.OnSelectionChanged": return trig;
+            case "TextBox.cnds.CompareText": { if (in == null) return false; String t = in.text == null ? "" : in.text; return i(a[1]) == 0 ? t.equalsIgnoreCase(s(a[0])) : t.equals(s(a[0])); }
+            case "Sprite.cnds.AngleWithin": { if (in == null) return false; double d = Math.abs(Math.atan2(Math.sin(in.angle - Math.toRadians(n(a[1]))), Math.cos(in.angle - Math.toRadians(n(a[1]))))); return d <= Math.toRadians(n(a[0])) + 1e-6; }
+            case "Sprite.cnds.IsAnimPlaying": return in != null && !in.animStopped && s(a[0]).equalsIgnoreCase(in.anim == null ? "" : in.anim);
+            case "Sprite.cnds.OnAnimFinished": return trig && e.trigPayload != null && e.trigPayload.length > 0 && s(e.trigPayload[0]).equalsIgnoreCase(s(a[0]));
+            case "Sprite.cnds.OnDestroyed": return trig;
+            case "Sprite.cnds.CompareOpacity": return in != null && Values.cmp(in.opacity * 100, i(a[0]), a[1]);
+            case "Sprite.cnds.IsOnLayer": return in != null && in.layer != null && in.layer.name.equalsIgnoreCase(s(a[0]));
+            case "Sprite.cnds.IsOnScreen": case "TiledBg.cnds.IsOnScreen": case "NinePatch.cnds.IsOnScreen": {
+                if (in == null || in.layer == null) return false;
+                double[] tl = e.screenToLayer(in.layer, 0, 0), br = e.screenToLayer(in.layer, e.viewW, e.viewH);
+                double r = Math.hypot(in.w, in.h) / 2;
+                return in.x + r >= tl[0] && in.x - r <= br[0] && in.y + r >= tl[1] && in.y - r <= br[1]; }
+            case "Sprite.cnds.IsOutsideLayout": return in != null && (in.x < 0 || in.y < 0 || in.x > e.layout.w || in.y > e.layout.h);
+            case "Sprite.cnds.IsBetweenAngles": { if (in == null) return false; double ang = ((Math.toDegrees(in.angle) % 360) + 360) % 360, a1 = ((n(a[0]) % 360) + 360) % 360, a2 = ((n(a[1]) % 360) + 360) % 360;
+                return a1 <= a2 ? ang >= a1 && ang <= a2 : ang >= a1 || ang <= a2; }
+            case "Sprite.cnds.IsBoolInstanceVarSet": case "Particles.cnds.IsBoolInstanceVarSet": case "Tilemap.cnds.IsBoolInstanceVarSet": case "Arr.cnds.IsBoolInstanceVarSet": case "Dictionary.cnds.IsBoolInstanceVarSet": case "TextBox.cnds.IsBoolInstanceVarSet": case "Browser.cnds.IsBoolInstanceVarSet": case "Text.cnds.IsBoolInstanceVarSet": case "NinePatch.cnds.IsBoolInstanceVarSet": case "TiledBg.cnds.IsBoolInstanceVarSet": { int k = vi(in, a[0]); return in != null && k < in.vars.length && n(in.vars[k]) != 0; }
+            case "system.cnds.PickByComparison": {
+                GameData.Type t = e.data.types.get(i(a[0])); List<GameData.Inst> kept = new ArrayList<GameData.Inst>();
+                for (GameData.Inst x : e.picked(t)) { t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(x)); if (t.container != null) e.syncContainer(t); e.ownerType = t.index; e.solIndex = 0;
+                    if (Values.cmp(e.eval(c.params.get(1).expr), i(a[2]), a[3])) kept.add(x); }
+                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t); return !kept.isEmpty(); }
+            case "AJAX.cnds.OnComplete": case "AJAX.cnds.OnError": {
+                boolean m = trig && e.trigPayload != null && s(e.trigPayload[0]).equals(s(a[0]));
+                if (m && fn.endsWith("OnComplete")) { String d = ajaxData.get(s(a[0])); lastData = d == null ? "" : d; }
+                return m; }
+            case "Car.cnds.CompareSpeed": { double[] st = car(in, c.behavior); return st != null && Values.cmp(st[C_S], i(a[0]), a[1]); }
+            case "Car.cnds.IsMoving": { double[] st = car(in, c.behavior); return st != null && st[C_S] != 0; }
+            case "Audio.cnds.IsTagPlaying": return audioIsTagPlaying(s(a[0]));
+            case "Audio.cnds.OnEnded": return trig && e.trigPayload != null && e.trigPayload.length > 0 && s(e.trigPayload[0]).equalsIgnoreCase(s(a[0]));
+            case "Timer.cnds.OnTimer": return timerFired(in, c.behavior, s(a[0]));
+            case "TextBox.cnds.IsOnScreen": return false;                       // HTML text boxes arrive with the input phase
+            case "Sprite.cnds.CompareWidth": case "NinePatch.cnds.CompareWidth": return in != null && Values.cmp(in.w, i(a[0]), a[1]);
+            case "Sprite.cnds.CompareHeight": case "NinePatch.cnds.CompareHeight": return in != null && Values.cmp(in.h, i(a[0]), a[1]);
+            // ---- world objects (Sprite / Text / TiledBg / NinePatch / ...)
+            case "Sprite.cnds.CompareInstanceVar": case "Text.cnds.CompareInstanceVar": case "NinePatch.cnds.CompareInstanceVar": case "TiledBg.cnds.CompareInstanceVar": case "Particles.cnds.CompareInstanceVar": case "Tilemap.cnds.CompareInstanceVar": case "Arr.cnds.CompareInstanceVar": case "Dictionary.cnds.CompareInstanceVar": case "TextBox.cnds.CompareInstanceVar": case "Browser.cnds.CompareInstanceVar":
+                { int k = vi(in, a[0]); return in != null && k < in.vars.length && Values.cmp(in.vars[k], i(a[1]), a[2]); }
+            case "Sprite.cnds.CompareX": case "NinePatch.cnds.CompareX": return in != null && Values.cmp(in.x, i(a[0]), a[1]);
+            case "Sprite.cnds.CompareY": case "NinePatch.cnds.CompareY": return in != null && Values.cmp(in.y, i(a[0]), a[1]);
+            case "Sprite.cnds.IsVisible": return in != null && in.visible;
+            case "Sprite.cnds.CompareFrame": return in != null && Values.cmp((double) in.frame, i(a[0]), a[1]);
+            case "Sprite.cnds.PickByUID": case "Tilemap.cnds.PickByUID": return in != null && in.uid == i(a[0]);
+            case "Sprite.cnds.OnCreated": return trig;
+            case "Text.cnds.CompareText": { if (in == null) return false; String t = in.text == null ? "" : in.text; return i(a[1]) == 0 ? t.equalsIgnoreCase(s(a[0])) : t.equals(s(a[0])); }
+            // ---- behaviours
+            case "Fade.cnds.OnFadeOutEnd": case "Fade.cnds.OnFadeInEnd": case "Fade.cnds.OnWaitEnd": return trig;
+            case "Pin.cnds.IsPinned": { double[] st = in == null ? null : in.beh.get(c.behavior); return st != null && st.length >= 5; }
+            case "Bullet.cnds.CompareTravelled": { double[] st = bullet(in, c.behavior); return st != null && Values.cmp(st[7], i(a[0]), a[1]); }
+            case "Bullet.cnds.CompareSpeed": { double[] st = bullet(in, c.behavior); return st != null && Values.cmp(st[0], i(a[0]), a[1]); }
+            case "Turret.cnds.HasTarget": {
+                double[] st = turretState(in, c.behavior);
+                if (st == null || st[8] == 0 || st[9] < 0) return false;
+                GameData.Inst tg = e.byUid((int) st[9]);
+                return tg != null && !tg.dead; }
+            case "Turret.cnds.OnTargetAcquired": case "Turret.cnds.OnShoot": return trig;
+            case "Flash.cnds.IsFlashing": { double[] st = flashState(in, c.behavior); return st != null && st[4] > 0; }
+            case "Flash.cnds.OnFlashEnded": return trig;
+            case "Sin.cnds.IsActive": { double[] st = sinState(in, c.behavior); return st != null && st[0] != 0; }
+            case "Sin.cnds.CompareMovement": { double[] st = sinState(in, c.behavior); return st != null && (int) st[1] == i(a[0]); }
+            case "Sin.cnds.ComparePeriod": { double[] st = sinState(in, c.behavior); return st != null && Values.cmp(st[3], i(a[0]), a[1]); }
+            case "Sin.cnds.CompareMagnitude": { double[] st = sinState(in, c.behavior); return st != null && Values.cmp(st[1] == 5 ? Math.toDegrees(st[4]) : st[4], i(a[0]), a[1]); }
+            case "Sin.cnds.CompareWave": { double[] st = sinState(in, c.behavior); return st != null && (int) st[2] == i(a[0]); }
+            default: e.note("cnd " + fn); return false;
+        }
+    }
+
+    // =================================================================== actions
+    /** @return true when the event must be suspended (Wait). */
+    public boolean act(String fn, GameData.Inst in, Object[] a, Act act, Event ev) {
+        switch (fn) {
+            // ---- system
+            case "system.acts.SetVar": e.setVar(s(a[0]), a[1] instanceof String || e.lookupVar(s(a[0])) instanceof String ? (Object) s(a[1]) : (Object) n(a[1])); return false;
+            case "system.acts.AddVar": { Object cur = e.lookupVar(s(a[0])); e.setVar(s(a[0]), cur instanceof String ? (Object) (s(cur) + s(a[1])) : (Object) (n(cur) + n(a[1]))); return false; }
+            case "system.acts.SubVar": e.setVar(s(a[0]), n(e.lookupVar(s(a[0]))) - n(a[1])); return false;
+            case "system.acts.CreateObject": e.create(e.data.types.get(i(a[0])), s(a[1]), n(a[2]), n(a[3])); return false;
+            case "system.acts.SaveState": e.pendingSave = s(a[0]); return false;
+            case "system.acts.LoadState": e.pendingLoad = s(a[0]); return false;
+            case "system.acts.SetTimescale": e.timeScale = Math.max(0, n(a[0])); return false;
+            case "system.acts.GoToLayout": e.pendingLayout = a[0] instanceof String ? (String) a[0] : e.data.layouts.get(i(a[0])).name; return false;
+            case "system.acts.RestartLayout": if (e.layout != null && e.pendingLayout == null) e.pendingLayout = e.layout.name; return false;
+            case "system.acts.Wait": e.addWait(n(a[0]), ev, e.curActIndex + 1); return true;
+            case "system.acts.SetGroupActive": e.setGroup(s(a[0]), i(a[1])); return false;
+            case "system.acts.SetLayerVisible": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.visible = i(a[1]) != 0; return false;
+            case "system.acts.SetLayerScale": { String nm = s(a[0]); double v = n(a[1]); for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(nm)) l.scale = v > 0 ? v * GUI_EXTRA : 1; return false; }
+            // ---- function plugin
+            case "Function.acts.CallFunction": {
+                if (e.fnCalls != null) { Integer fc = e.fnCalls.get(s(a[0])); e.fnCalls.put(s(a[0]), fc == null ? 1 : fc + 1); }
+                Object[] args = a.length > 1 && a[1] instanceof Object[] ? (Object[]) a[1] : new Object[0];
+                e.invokeFunction(e.typeOfPlugin(PL_FUNCTION), s(a[0]), args);
+                return false; }
+            case "Function.acts.SetReturnValue": e.setCurrentReturnValue(a[0]); return false;
+            // ---- local storage (synchronous, then fires the "On item get" trigger like the original)
+            case "LocalStorage.acts.SetItem": storage.put(s(a[0]), s(a[1])); if (persist != null) persist.put(s(a[0]), s(a[1])); e.fire(act.objType, "LocalStorage.cnds.OnItemSet", null, s(a[0])); return false;
+            case "LocalStorage.acts.RemoveItem": storage.remove(s(a[0])); if (persist != null) persist.remove(s(a[0])); return false;
+            case "LocalStorage.acts.ClearStorage": storage.clear(); if (persist != null) persist.clear(); pendingItem = ""; e.fire(act.objType, "LocalStorage.cnds.OnCleared", null); return false;
+            case "LocalStorage.acts.GetItem": { String v = storage.get(s(a[0])); pendingItem = v == null ? "" : v; e.fire(act.objType, "LocalStorage.cnds.OnItemGet", null, s(a[0])); return false; }
+            case "LocalStorage.acts.CheckItemExists": e.trace.add("CheckItemExists " + s(a[0]) + " -> " + storage.containsKey(s(a[0]))); e.fire(act.objType, storage.containsKey(s(a[0])) ? "LocalStorage.cnds.OnItemExists" : "LocalStorage.cnds.OnItemMissing", null, s(a[0])); return false;
+            // ---- audio / cursor / browser: accepted, handled in a later phase (no effect yet)
+            case "AJAX.acts.RequestFile": {                                      // bundled local file only
+                String path = s(a[1]); String text = e.assets == null ? null : e.assets.readText(path);
+                e.trace.add("RequestFile " + s(a[0]) + " <- " + path + (text == null ? "  (NOT FOUND)" : "  ok " + text.length() + " bytes"));
+                if (text == null) { e.queue(act.objType, "AJAX.cnds.OnError", s(a[0])); return false; }
+                ajaxData.put(s(a[0]), text); e.queue(act.objType, "AJAX.cnds.OnComplete", s(a[0])); return false; }
+            case "XML.acts.Load": try { javax.xml.parsers.DocumentBuilderFactory f = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+                xmlDoc = f.newDocumentBuilder().parse(new org.xml.sax.InputSource(new java.io.StringReader(s(a[0])))); xmlStack.clear(); } catch (Exception ex) { xmlDoc = null; } return false;
+            case "Car.acts.Stop": { double[] st = car(in, act.behavior); if (st != null) st[C_S] = 0; return false; }
+            case "Car.acts.SetIgnoreInput": { double[] st = car(in, act.behavior); if (st != null) st[C_IGN] = i(a[0]); return false; }
+            case "Car.acts.SetSpeed": { double[] st = car(in, act.behavior); if (st != null) st[C_S] = Math.max(-st[0], Math.min(st[0], n(a[0]))); return false; }
+            case "Car.acts.SetMaxSpeed": { double[] st = car(in, act.behavior); if (st != null) st[0] = Math.max(0, n(a[0])); return false; }
+            case "Car.acts.SetAcceleration": { double[] st = car(in, act.behavior); if (st != null) st[1] = Math.max(0, n(a[0])); return false; }
+            case "Car.acts.SetDeceleration": { double[] st = car(in, act.behavior); if (st != null) st[2] = Math.max(0, n(a[0])); return false; }
+            case "Car.acts.SetSteerSpeed": { double[] st = car(in, act.behavior); if (st != null) st[3] = Math.toRadians(n(a[0])); return false; }
+            case "Car.acts.SetDriftRecover": { double[] st = car(in, act.behavior); if (st != null) st[4] = Math.toRadians(n(a[0])); return false; }
+            case "Car.acts.SetFriction": { double[] st = car(in, act.behavior); if (st != null) st[5] = n(a[0]); return false; }
+            case "Car.acts.SetEnabled": { double[] st = car(in, act.behavior); if (st != null) st[8] = i(a[0]) == 1 ? 1 : 0; return false; }
+            case "Car.acts.SimulateControl": { double[] st = car(in, act.behavior); if (st != null) { int k = i(a[0]); if (k == 0) st[C_L] = 1; else if (k == 1) st[C_R] = 1; else if (k == 2) st[C_U] = 1; else if (k == 3) st[C_D] = 1; } return false; }
+            case "Audio.acts.PlayByName": audioPlay(s(a[1]), i(a[0]) == 1 || i(a[2]) == 1, n(a[3]), s(a[4]), null, 0, 0, false, 0); return false;
+            case "Audio.acts.Play": return false;                                                   // plays a file chosen from the project list (4 uses, no names exported)
+            case "Audio.acts.PlayAtObjectByName": audioPlay(s(a[1]), i(a[2]) == 1, n(a[3]), s(a[8]), e.data.types.get(i(a[4])), 0, 0, true, n(a[7])); return false;
+            case "Audio.acts.PlayAtPositionByName": audioPlay(s(a[1]), i(a[2]) == 1, n(a[3]), s(a[10]), null, n(a[4]), n(a[5]), true, n(a[9])); return false;
+            case "Audio.acts.PlayAtObject": return false;                                          // file chosen from the project list (no name exported)
+            case "Audio.acts.Stop": audioForTag(s(a[0]), 0, 0); return false;
+            case "Audio.acts.StopAll": if (e.audio != null) e.audio.stopAll(); sounds.clear(); return false;
+            case "Audio.acts.SetPlaybackRate": audioForTag(s(a[0]), 1, n(a[1])); return false;
+            case "Audio.acts.SetPaused": audioForTag(s(a[0]), 2, i(a[1]) == 0 ? 1 : 0); return false;
+            case "Audio.acts.SetMuted": { String tg = s(a[0]).toLowerCase(); if (i(a[1]) == 0) mutedTags.add(tg); else mutedTags.remove(tg); audioForTag(tg, 3, i(a[1]) == 0 ? 0 : 1); return false; }
+            case "Audio.acts.SetSilent": if (e.audio != null) e.audio.setSilent(i(a[0]) == 0); return false;
+            case "Audio.acts.SetMasterVolume": if (e.audio != null) e.audio.setMaster(dbToGain(n(a[0]))); return false;
+            case "Audio.acts.SetListenerObject": listenerType = i(a[0]); return false;
+            case "Timer.acts.StopTimer": { if (in == null) return false; Map<String, double[]> m = timers.get(in); if (m != null) m.remove(act.behavior + "|" + s(a[0]).toLowerCase()); return false; }
+            case "scrollto.acts.Shake": e.shakeMag = n(a[0]); e.shakeStart = e.time; e.shakeEnd = e.time + n(a[1]); e.shakeMode = i(a[2]); return false;
+            case "system.acts.SetLayerOpacity": { String nm = s(a[0]); for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(nm)) l.opacity = Math.max(0, Math.min(1, n(a[1]) / 100)); return false; }
+            case "Timer.acts.StartTimer": {
+                if (in == null) return false; Map<String, double[]> m = timers.get(in); if (m == null) { m = new HashMap<String, double[]>(); timers.put(in, m); }
+                m.put(act.behavior + "|" + s(a[2]).toLowerCase(), new double[]{0.0, 0.0, Math.max(0.0, n(a[0])), i(a[1]) == 1 ? 1.0 : 0.0}); return false; }
+            // Bullet.acts.Bounce handled in worldAct()
+            case "Arr.acts.SetX": { ArrS ar = arr(in); if (ar != null) ar.set(i(a[0]), 0, 0, a[1]); return false; }
+            case "Arr.acts.SetXY": { ArrS ar = arr(in); if (ar != null) ar.set(i(a[0]), i(a[1]), 0, a[2]); return false; }
+            case "Arr.acts.SetSize": { ArrS ar = arr(in); if (ar != null) ar.resize(Math.max(0, i(a[0])), Math.max(1, i(a[1])), Math.max(1, i(a[2]))); return false; }
+            case "Arr.acts.Clear": { ArrS ar = arr(in); if (ar != null) Arrays.fill(ar.d, 0.0); return false; }
+            case "Arr.acts.Push": { ArrS ar = arr(in); if (ar == null) return false; int where = i(a[0]), axis = i(a[2]); if (axis != 0) { e.note("act Arr.Push axis " + axis); return false; }
+                ar.resize(ar.cx + 1, ar.cy, ar.cz); if (where == 0) { for (int x = ar.cx - 1; x > 0; x--) for (int y = 0; y < ar.cy; y++) for (int z = 0; z < ar.cz; z++) ar.set(x, y, z, ar.at(x - 1, y, z)); ar.set(0, 0, 0, a[1]); } else ar.set(ar.cx - 1, 0, 0, a[1]); return false; }
+            case "Arr.acts.Pop": { ArrS ar = arr(in); if (ar == null || ar.cx == 0) return false; int where = i(a[0]); if (i(a[1]) != 0) { e.note("act Arr.Pop axis"); return false; }
+                if (where == 0) for (int x = 0; x < ar.cx - 1; x++) for (int y = 0; y < ar.cy; y++) for (int z = 0; z < ar.cz; z++) ar.set(x, y, z, ar.at(x + 1, y, z)); ar.resize(ar.cx - 1, ar.cy, ar.cz); return false; }
+            case "Dictionary.acts.AddKey": case "Dictionary.acts.SetKey": if (in != null) dict(in).put(s(a[0]), a[1]); return false;
+            case "List.acts.AddItem": { List<String> l = listItems.get(in); if (l == null) { l = new ArrayList<String>(); listItems.put(in, l); } l.add(s(a[0])); return false; }
+            case "List.acts.Select": listSel.put(in, i(a[0])); e.fire(in.type.index, "List.cnds.OnSelectionChanged", in); return false;
+            case "TextBox.acts.SetText": in.text = s(a[0]); return false;
+            case "TextBox.acts.SetFocus": case "TextBox.acts.Destroy": if (fn.endsWith("Destroy")) e.destroy(in); return false;
+            case "Sprite.acts.StopAnim": if (in != null) in.animStopped = true; return false;
+            case "Sprite.acts.SetAnimSpeed": if (in != null) in.animSpeed = n(a[0]); return false;
+            case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
+            case "Sprite.acts.SetEffectEnabled": case "Sprite.acts.ZMoveToObject": defer(fn); return false;
+            case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
+            case "system.acts.SetLayerForceOwnTexture": case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
+            case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
+            case "Flash.acts.StopFlashing": { double[] st = flashState(in, act.behavior); if (st != null) { st[4] = 0; in.visible = true; } return false; }
+            case "Browser.acts.Close": e.requestExit(); return false;
+            case "Mouse.acts.SetCursor": defer(fn); return false;
+            default: break;
+        }
+        if (in == null) { e.note("act(no instance) " + fn); return false; }
+        return worldAct(fn, in, a, act);
+    }
+
+    private boolean worldAct(String fn, GameData.Inst in, Object[] a, Act act) {
+        int dot = fn.indexOf('.'); String plugin = fn.substring(0, dot), name = fn.substring(fn.indexOf("acts.") + 5);
+        if (!fn.contains(".acts.")) { e.note("act " + fn); return false; }
+        if (plugin.equals("Bullet")) { double[] st = bullet(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetSpeed": st[0] = n(a[0]); return false;
+                case "SetAcceleration": st[8] = n(a[0]); return false;
+                case "SetEnabled": st[5] = i(a[0]) == 0 ? 0 : 1; return false;
+                case "SetAngleOfMotion": st[6] = Math.toRadians(n(a[0])); if (st[4] != 0) { in.angle = st[6]; st[9] = in.angle; } return false;
+                case "SetDistanceTravelled": st[7] = n(a[0]); return false;
+                case "Bounce": bounceBulletOffType(in, st, e.data.types.get(i(a[0]))); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("Fade")) { double[] f = fadeState(in, act.behavior); if (f == null) return false;
+            switch (name) {
+                case "StartFade": if (f[0] != 1 && f[8] == 0) { f[7] = in.opacity != 0 ? in.opacity : 1; f[8] = 1; } if (f[5] == 3) fadeStart(in, f); return false;
+                case "RestartFade": fadeStart(in, f); return false;
+                case "SetFadeInTime": f[1] = Math.max(0, n(a[0])); return false;
+                case "SetWaitTime": f[2] = Math.max(0, n(a[0])); return false;
+                case "SetFadeOutTime": f[3] = Math.max(0, n(a[0])); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("EightDir")) { double[] st = eightDir(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetEnabled": st[6] = i(a[0]) == 0 ? 0 : 1; return false;
+                case "SetMaxSpeed": st[0] = n(a[0]); return false;
+                case "SetSpeed": { double sp = Math.hypot(st[7], st[8]); if (sp > 0) { st[7] *= n(a[0]) / sp; st[8] *= n(a[0]) / sp; } return false; }
+                case "SetVectorX": st[7] = n(a[0]); st[9] = 1; return false;
+                case "SetVectorY": st[8] = n(a[0]); st[9] = 1; return false;
+                case "Stop": st[7] = st[8] = 0; return false;
+                case "SimulateControl": { int ctl = i(a[0]); st[11 + Math.max(0, Math.min(3, ctl))] = 1; return false; }
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("Pin")) {
+            switch (name) {
+                case "Pin": { GameData.Inst o = first(e.data.types.get(i(a[0]))); if (o == null) return false;
+                    double dx = in.x - o.x, dy = in.y - o.y, mode = n(a[1]);
+                    double lx = dx, ly = dy;
+                    if (mode == 0 || mode == 3) { double c = Math.cos(-o.angle), sn = Math.sin(-o.angle); lx = dx * c - dy * sn; ly = dx * sn + dy * c; }
+                    in.beh.put(act.behavior, new double[]{o.uid, mode, lx, ly, in.angle - o.angle}); return false; }
+                case "Unpin": in.beh.put(act.behavior, new double[0]); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("solid")) {
+            if (name.equals("SetEnabled")) {
+                double[] st = in.beh.get(act.behavior);
+                if (st == null || st.length == 0) { st = new double[1]; in.beh.put(act.behavior, st); }
+                st[0] = i(a[0]) != 0 ? 1 : 0;
+                return false;
+            }
+            e.note("act " + fn); return false; }
+        if (plugin.equals("DragnDrop")) { double[] st = drag(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetEnabled": {
+                    boolean en = i(a[0]) != 0;
+                    st[1] = en ? 1 : 0;
+                    if (!en && st[2] == 1) { st[2] = 0; st[5] = -1; }
+                    return false; }
+                case "Drop": if (st[2] == 1) {
+                    updatePins();
+                    st[2] = 2;
+                    try { e.fire(in.type.index, "DragnDrop.cnds.OnDrop", in); }
+                    finally { st[2] = 0; st[5] = -1; }
+                } return false;
+                case "SetAxes": st[0] = i(a[0]); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("Rotate")) { double[] st = rotateState(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetSpeed": st[0] = Math.toRadians(n(a[0])); return false;
+                case "SetAcceleration": st[1] = Math.toRadians(n(a[0])); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("Sin")) { double[] st = sinState(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetActive": st[0] = i(a[0]) == 1 ? 1 : 0; return false;
+                case "SetPeriod": st[3] = n(a[0]); return false;
+                case "SetMagnitude": st[4] = ((int) st[1] == 5) ? Math.toRadians(n(a[0])) : n(a[0]); return false;
+                case "SetMovement": { int nm = i(a[0]); if ((int) st[1] == 5 && nm != 5) st[4] = Math.toDegrees(st[4]); else if ((int) st[1] != 5 && nm == 5) st[4] = Math.toRadians(st[4]); st[1] = nm; sinInit(in, st); return false; }
+                case "SetWave": st[2] = i(a[0]); return false;
+                case "SetPhase": st[5] = (n(a[0]) * Math.PI * 2.0) % (Math.PI * 2.0); sinApply(in, st); return false;
+                case "UpdateInitialState": sinInit(in, st); return false;
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("Anchor")) { double[] st = anchorState(in, act.behavior); if (st == null) return false;
+            switch (name) {
+                case "SetEnabled": { boolean en = i(a[0]) != 0; if (st[4] == 0 && en) anchorCapture(in, st); st[4] = en ? 1 : 0; return false; }
+                default: e.note("act " + fn); return false; } }
+        if (plugin.equals("LOS")) {
+            double[] st = in == null ? null : in.beh.get(act.behavior);
+            switch (name) {
+                case "AddObstacle": {
+                    if (in == null) return false;
+                    GameData.Type ot = e.data.types.get(i(a[0]));
+                    String key = in.type.index + "|" + act.behavior;
+                    List<GameData.Type> list = losObstacles.get(key);
+                    if (list == null) { list = new ArrayList<GameData.Type>(); losObstacles.put(key, list); }
+                    if (!list.contains(ot)) list.add(ot);
+                    return false; }
+                case "ClearObstacles": {
+                    if (in != null) losObstacles.remove(in.type.index + "|" + act.behavior);
+                    return false; }
+                case "SetRange": if (st != null && st.length > 1) st[1] = n(a[0]); return false;
+                case "SetCone": if (st != null && st.length > 2) st[2] = n(a[0]); return false;
+                case "SetObstacles": if (st != null && st.length > 0) st[0] = i(a[0]); return false;
+                default: e.note("act " + fn); return false;
+            }
+        }
+        if (plugin.equals("Turret")) {
+            double[] st = turretState(in, act.behavior);
+            switch (name) {
+                case "AddTarget": {
+                    if (in == null) return false;
+                    GameData.Type ot = e.data.types.get(i(a[0]));
+                    String key = in.type.index + "|" + act.behavior;
+                    List<GameData.Type> list = turretTargets.get(key);
+                    if (list == null) { list = new ArrayList<GameData.Type>(); turretTargets.put(key, list); }
+                    if (!list.contains(ot)) list.add(ot);
+                    return false; }
+                case "ClearTargets": {
+                    if (in == null) return false;
+                    turretTargets.remove(in.type.index + "|" + act.behavior);
+                    for (int k = 0; k < in.type.live.size(); k++) {
+                        double[] ts = turretState(in.type.live.get(k), act.behavior);
+                        if (ts != null) { ts[9] = -1; ts[13] = 0; }
+                    }
+                    return false; }
+                case "SetEnabled": if (st != null) { st[8] = i(a[0]) != 0 ? 1 : 0; if (st[8] == 0) { st[9] = -1; st[13] = 0; } } return false;
+                case "SetRange": if (st != null) st[0] = n(a[0]); return false;
+                case "SetRateOfFire": if (st != null) st[1] = n(a[0]); return false;
+                case "SetRotate": if (st != null) st[2] = i(a[0]) != 0 ? 1 : 0; return false;
+                case "SetRotateSpeed": if (st != null) st[3] = n(a[0]); return false;
+                case "SetTargetMode": if (st != null) st[4] = i(a[0]); return false;
+                case "SetPredictiveAim": if (st != null) st[5] = i(a[0]) != 0 ? 1 : 0; return false;
+                case "SetProjectileSpeed": if (st != null) st[6] = n(a[0]); return false;
+                case "UnacquireTarget": if (st != null) { st[9] = -1; st[13] = 0; } return false;
+                default: e.note("act " + fn); return false;
+            }
+        }
+        switch (name) {
+            case "SetX": in.x = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetY": in.y = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetPos": in.x = n(a[0]); in.y = n(a[1]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetPosToObject": { GameData.Inst o = first(e.data.types.get(i(a[0]))); if (o != null) { double ip = a.length > 1 ? 0 : 0; Object pt = a.length > 1 ? a[1] : (Object) 0.0; double nx = imagePoint(o, pt, true), ny = imagePoint(o, pt, false); in.x = nx; in.y = ny; } return false; }
+            case "SetWidth": in.w = n(a[0]); Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetHeight": in.h = n(a[0]); Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetSize": {
+                double m = isSubMenuText(in) ? SUB_MENU_EXTRA : 1.0;
+                in.w = n(a[0]) * m; in.h = n(a[1]) * m; Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false; }
+            case "SetScale": {
+                double k = n(a[0]) * (isSubMenuBox(in) ? SUB_MENU_EXTRA : (in.type.index == 266 ? 0.55 : 1.0));
+                GameData.Frame f = frame(in);
+                if (f != null) { in.w = (f.w > 0 ? f.w : in.w) * k; in.h = (f.h > 0 ? f.h : in.h) * k; }
+                return false; }
+            case "SetAngle": {
+                in.angle = Math.toRadians(n(a[0]));
+                syncBulletAngles(in);
+                if (e.solidTypes.contains(in.type)) markSolidGridDirty();
+                return false; }
+            case "SetOpacity": in.opacity = n(a[0]) / 100.0; return false;
+            case "SetVisible": in.visible = i(a[0]) != 0; return false;
+            case "Destroy": e.destroy(in); return false;
+            case "MoveToTop": in.layer.insts.remove(in); in.layer.insts.add(in); return false;
+            case "MoveToBottom": in.layer.insts.remove(in); in.layer.insts.add(0, in); return false;
+            case "MoveToLayer": { for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { in.layer.insts.remove(in); l.insts.add(in); in.layer = l; } return false; }
+            case "ZMoveToObject": return false;
+            case "SetInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = in.vars[k] instanceof String ? (Object) s(a[1]) : (a[1] instanceof String ? (Object) s(a[1]) : (Object) n(a[1])); return false; }
+            case "SetBoolInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = n(a[1]) != 0 ? 1.0 : 0.0; return false; }
+            case "SetAnim": {
+                String nm = s(a[0]); String key = null; for (String k : in.type.anims.keySet()) if (k.equalsIgnoreCase(nm)) key = k;
+                boolean fromBegin = a.length < 2 || i(a[1]) != 0;   // Construct 2 combo: 0 = current frame, 1 = beginning
+                if (key != null) {
+                    if (!key.equals(in.anim)) {
+                        GameData.Frame oldF = frame(in);
+                        in.anim = key;
+                        List<GameData.Frame> nfr = in.type.anims.get(key);
+                        if (fromBegin) in.frame = 0;
+                        else if (nfr != null && !nfr.isEmpty()) in.frame = Math.max(0, Math.min(in.frame, nfr.size() - 1));
+                        in.animAcc = 0; in.animSpeed = -1; in.acache = null; in.animStopped = false;
+                        applyFrameChange(in, oldF, frame(in));
+                    } else if (in.animStopped) {
+                        GameData.Frame oldF = frame(in);
+                        if (fromBegin) in.frame = 0;
+                        in.animAcc = 0; in.animStopped = false;
+                        applyFrameChange(in, oldF, frame(in));
+                    }
+                }
+                return false; }
+            case "StartAnim": {
+                in.animStopped = false;
+                if (a.length > 0 && i(a[0]) != 0 && in.frame != 0) {
+                    GameData.Frame oldF = frame(in);
+                    in.frame = 0; in.animAcc = 0;
+                    applyFrameChange(in, oldF, frame(in));
+                }
+                return false; }
+            case "AddInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = n(in.vars[k]) + n(a[1]); return false; }
+            case "SubInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = n(in.vars[k]) - n(a[1]); return false; }
+            case "SetAnimFrame": {
+                GameData.Frame oldF = frame(in);
+                List<GameData.Frame> frs = in.anim != null && in.type.anims.containsKey(in.anim) ? in.type.anims.get(in.anim) : in.type.firstAnim;
+                int nf = i(a[0]);
+                if (frs != null && !frs.isEmpty()) nf = Math.max(0, Math.min(nf, frs.size() - 1));
+                in.frame = nf;
+                applyFrameChange(in, oldF, frame(in));
+                if (e.solidTypes.contains(in.type)) markSolidGridDirty();
+                return false; }
+            case "Spawn": { Object pt = a.length > 2 ? a[2] : (Object) 0.0; GameData.Inst o = e.create(e.data.types.get(i(a[0])), s(a[1]), imagePoint(in, pt, true), imagePoint(in, pt, false)); o.angle = in.angle; return false; }
+            case "SetText": in.text = s(a[0]); return false;
+            case "AppendText": in.text = (in.text == null ? "" : in.text) + s(a[0]); return false;
+            case "SetFontColor": {
+                int rgb = i(a[0]);
+                int r = rgb & 0xFF, g = (rgb >> 8) & 0xFF, b = (rgb >> 16) & 0xFF;
+                in.color = "rgb(" + r + "," + g + "," + b + ")";
+                in.textCache = null;
+                return false; }
+            case "SetFontSize": {
+                double pt = Math.max(1.0, n(a[0]) * (isSubMenuText(in) ? SUB_MENU_EXTRA : 1.0));
+                String cur = in.font == null ? "12pt Arial" : in.font;
+                String ptStr = Values.numToStr(Math.round(pt * 10.0) / 10.0) + "pt";
+                if (cur.matches(".*\\b[0-9]+(\\.[0-9]+)?pt\\b.*")) in.font = cur.replaceFirst("\\b[0-9]+(\\.[0-9]+)?pt\\b", ptStr);
+                else in.font = ptStr + " " + cur;
+                in.textCache = null;
+                return false; }
+            case "SetFontFace": {
+                String face = s(a[0]);
+                int style = a.length > 1 ? i(a[1]) : 0;
+                double pt = 12.0;
+                if (in.font != null) for (String ft : in.font.split(" ")) if (ft.endsWith("pt")) { try { pt = Double.parseDouble(ft.substring(0, ft.length() - 2)); } catch (RuntimeException ex) { } break; }
+                String prefix = style == 1 ? "bold " : style == 2 ? "italic " : style == 3 ? "bold italic " : "";
+                in.font = prefix + Values.numToStr(pt) + "pt " + face;
+                in.textCache = null;
+                return false; }
+            case "SetEffectEnabled": case "SetEffectParam": defer(fn); return false;
+            case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
+            case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }
+            case "SetTileRange": { Tilemap.grow(in); if (in.tiles != null) Tilemap.range(in, n(a[0]), n(a[1]), n(a[2]), n(a[3]), (i(a[4]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[5])), false); return false; }
+            case "EraseTileRange": { if (in.tiles != null) Tilemap.range(in, n(a[0]), n(a[1]), n(a[2]), n(a[3]), -1, true); return false; }
+            case "SetTileState": { int t = Tilemap.get(in, n(a[0]), n(a[1])); if (t != -1) { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (t & Tilemap.ID_MASK) | Tilemap.flags(i(a[2]))); } return false; }
+            case "SetTileStateRange": { Tilemap.grow(in); if (in.tiles != null) { int st = Tilemap.flags(i(a[4])); int fx = (int) Math.max(n(a[0]), 0), fy = (int) Math.max(n(a[1]), 0), ex = (int) Math.min(n(a[0]) + n(a[2]), in.mapW), ey = (int) Math.min(n(a[1]) + n(a[3]), in.mapH);
+                for (int y = fy; y < ey; y++) for (int x = fx; x < ex; x++) { int t = in.tiles[y * in.mapW + x]; if (t != -1) in.tiles[y * in.mapW + x] = (t & Tilemap.ID_MASK) | st; } } return false; }
+            case "MoveAtAngle": { double r = Math.toRadians(n(a[0])); in.x += Math.cos(r) * n(a[1]); in.y += Math.sin(r) * n(a[1]); return false; }
+            case "SetTowardPosition": in.angle = Math.atan2(n(a[1]) - in.y, n(a[0]) - in.x); syncBulletAngles(in); return false;
+            case "SetMirrored": in.w = (i(a[0]) == 0 ? -1 : 1) * Math.abs(in.w); return false;
+            case "SetFocus": default: e.note("act " + fn); return false;
+        }
+    }
+
+    // =================================================================== expressions
+    public Object sysExp(String fn, Object[] a) {
+        switch (fn) {
+            case "system.exps.dt": return e.dt;
+            case "system.exps.time": return e.time;
+            case "system.exps.wallclocktime": return System.currentTimeMillis() / 1000.0;
+            case "system.exps.tickcount": return (double) e.tickCount;
+            case "system.exps.loadingprogress": return 1.0;                       // all assets are local
+            case "system.exps.layoutname": return e.layout == null ? "" : e.layout.name;
+            case "system.exps.layoutwidth": return (double) e.layout.w;
+            case "system.exps.layoutheight": return (double) e.layout.h;
+            case "system.exps.viewportleft": return viewport(a, 0);
+            case "system.exps.viewporttop": return viewport(a, 1);
+            case "system.exps.viewportright": return viewport(a, 2);
+            case "system.exps.viewportbottom": return viewport(a, 3);
+            case "system.exps.loopindex": { if (a.length > 0) { for (Engine.Loop l : e.loops) if (s(a[0]).equals(l.name)) return (double) l.index; return 0.0; } Engine.Loop l = e.loops.peek(); return l == null ? 0.0 : (double) l.index; }
+            case "system.exps.newline": return "\n";
+            case "system.exps.str": return s(a[0]);
+            case "system.exps.len": return (double) s(a[0]).length();
+            case "system.exps.left": return s(a[0]).substring(0, Math.max(0, Math.min(s(a[0]).length(), i(a[1]))));
+            case "system.exps.right": { String t = s(a[0]); int k = Math.max(0, Math.min(t.length(), i(a[1]))); return t.substring(t.length() - k); }
+            case "system.exps.mid": { String t = s(a[0]); int st = Math.max(0, Math.min(t.length(), i(a[1]))); int len = a.length > 2 ? Math.max(0, i(a[2])) : t.length(); return t.substring(st, Math.min(t.length(), st + len)); }
+            case "system.exps.find": return (double) s(a[0]).toLowerCase().indexOf(s(a[1]).toLowerCase());
+            case "system.exps.findcase": return (double) s(a[0]).indexOf(s(a[1]));
+            case "system.exps.tokenat": { String[] p = s(a[0]).split(java.util.regex.Pattern.quote(s(a[2])), -1); int k = i(a[1]); return k >= 0 && k < p.length ? p[k] : ""; }
+            case "system.exps.tokencount": return (double) s(a[0]).split(java.util.regex.Pattern.quote(s(a[1])), -1).length;
+            case "system.exps.replace": return s(a[0]).replace(s(a[1]), s(a[2]));
+            case "system.exps.lowercase": return s(a[0]).toLowerCase();
+            case "system.exps.uppercase": return s(a[0]).toUpperCase();
+            case "system.exps.trim": return s(a[0]).trim();
+            case "system.exps.zeropad": { String t = Values.numToStr(Math.abs(n(a[0]))); StringBuilder b = new StringBuilder(); for (int k = t.length(); k < i(a[1]); k++) b.append('0'); return (n(a[0]) < 0 ? "-" : "") + b + t; }
+            case "system.exps.round": return (double) Math.round(n(a[0]));
+            case "system.exps.floor": return Math.floor(n(a[0]));
+            case "system.exps.ceil": return Math.ceil(n(a[0]));
+            case "system.exps[\"int\"]": return (double) (long) n(a[0]);
+            case "system.exps.abs": return Math.abs(n(a[0]));
+            case "system.exps.sqrt": return Math.sqrt(n(a[0]));
+            case "system.exps.min": { double m = n(a[0]); for (Object o : a) m = Math.min(m, n(o)); return m; }
+            case "system.exps.max": { double m = n(a[0]); for (Object o : a) m = Math.max(m, n(o)); return m; }
+            case "system.exps.clamp": return Math.max(n(a[1]), Math.min(n(a[2]), n(a[0])));
+            case "system.exps.lerp": return n(a[0]) + (n(a[1]) - n(a[0])) * n(a[2]);
+            case "system.exps.random": return a.length > 1 ? n(a[0]) + rng.nextDouble() * (n(a[1]) - n(a[0])) : rng.nextDouble() * n(a[0]);
+            case "system.exps.choose": return a.length == 0 ? (Object) 0.0 : a[rng.nextInt(a.length)];
+            case "system.exps.angle": return Math.toDegrees(Math.atan2(n(a[3]) - n(a[1]), n(a[2]) - n(a[0])));
+            case "system.exps.distance": return Math.hypot(n(a[2]) - n(a[0]), n(a[3]) - n(a[1]));
+            case "system.exps.rgb": return n(a[0]) + n(a[1]) * 256 + n(a[2]) * 65536;
+            case "system.exps.layerscale": {
+                if (e.layout == null || a.length == 0) return 1.0;
+                GameData.Layer ly = findLayer(a[0]);
+                return ly != null && ly.scale > 0 ? ly.scale : 1.0; }
+            case "system.exps.scrollx": return e.scrollX;
+            case "system.exps.scrolly": return e.scrollY;
+            case "system.exps.windowwidth": return e.viewW;
+            case "system.exps.windowheight": return e.viewH;
+            default: e.note("sysexp " + fn); return 0.0;
+        }
+    }
+
+    private double viewport(Object[] a, int side) {
+        double par = 1, parY = 1, k = 1;
+        for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { par = l.parallaxX; parY = l.parallaxY; k = l.scale > 0 ? l.scale : 1; }
+        double ox = e.data.designW / 2.0, oy = e.data.designH / 2.0;
+        double cx = (e.scrollX - ox) * par + ox, cy = (e.scrollY - oy) * parY + oy;
+        double m = (s(a[0]).equalsIgnoreCase("GUI_controls") || s(a[0]).equalsIgnoreCase("GUI")) ? 14 / k : 0;     // port: keep HUD buttons off the screen edges
+        switch (side) { case 0: return cx - e.viewW / 2 / k + m; case 1: return cy - e.viewH / 2 / k + m; case 2: return cx + e.viewW / 2 / k - m; default: return cy + e.viewH / 2 / k - m; }
+    }
+
+    public Object objExp(String fn, GameData.Type t, GameData.Inst in, Object[] a, String beh) {
+        switch (fn) {
+            case "Tilemap.exps.TileAt": { if (in == null) return -1.0; int tv = Tilemap.get(in, n(a[0]), n(a[1])); return (double) (tv == -1 ? -1 : (tv & Tilemap.ID_MASK)); }
+            case "Tilemap.exps.PositionToTileX": return in == null ? 0.0 : Math.floor((n(a[0]) - in.x) / in.tileW);
+            case "Tilemap.exps.PositionToTileY": return in == null ? 0.0 : Math.floor((n(a[0]) - in.y) / in.tileH);
+            case "Tilemap.exps.TileToPositionX": return in == null ? 0.0 : n(a[0]) * in.tileW + in.x + in.tileW / 2.0;
+            case "Tilemap.exps.TileToPositionY": return in == null ? 0.0 : n(a[0]) * in.tileH + in.y + in.tileH / 2.0;
+            case "Tilemap.exps.SnapX": return in == null ? 0.0 : Math.floor((n(a[0]) - in.x) / in.tileW) * in.tileW + in.x + in.tileW / 2.0;
+            case "Tilemap.exps.SnapY": return in == null ? 0.0 : Math.floor((n(a[0]) - in.y) / in.tileH) * in.tileH + in.y + in.tileH / 2.0;
+            case "Text.exps.FaceSize": { if (in == null || in.font == null) return 0.0; for (String ft : in.font.split(" ")) if (ft.endsWith("pt")) { try { return Math.floor(Double.parseDouble(ft.substring(0, ft.length() - 2))); } catch (RuntimeException ex) { } } return 12.0; }
+            case "Function.exps.Param": { Object[] args = e.currentCallArgs(); int k = i(a[0]); return args != null && k >= 0 && k < args.length ? args[k] : 0.0; }
+            case "Function.exps.ReturnValue": { Object rv = e.getLastReturnValue(); return rv == null ? (Object) 0.0 : rv; }
+            case "LocalStorage.exps.ItemValue": return pendingItem == null ? "" : pendingItem;
+            case "Browser.exps.Language": return "en";
+            case "AJAX.exps.LastData": return lastData;
+            case "Touch.exps.X": case "Touch.exps.Y": case "Touch.exps.XForID": case "Touch.exps.YForID": {
+                Engine.TouchPt tp = e.lastTouch; int off = 0;
+                if (fn.endsWith("ForID")) { tp = null; for (Engine.TouchPt q : e.touches) if (q.id == i(a[0])) tp = q; off = 1; }
+                else if (tp == null && !e.touches.isEmpty()) tp = e.touches.get(e.touches.size() - 1);
+                if (tp == null) return 0.0;
+                GameData.Layer ly = null; if (a.length > off) ly = findLayer(a[off]);
+                // Construct 2: Touch.X / Touch.Y without layer argument returns layout (world) coordinates (parallax 1, scale 1)
+                double[] p = ly == null
+                        ? new double[]{e.scrollX + (tp.x - e.viewW / 2.0), e.scrollY + (tp.y - e.viewH / 2.0)}
+                        : e.screenToLayer(ly, tp.x, tp.y);
+                return fn.contains("X") ? p[0] : p[1]; }
+            case "Touch.exps.TouchID": return e.lastTouch == null ? 0.0 : (double) e.lastTouch.id;
+            case "Touch.exps.TouchIndex": return e.lastTouch == null ? 0.0 : (double) e.lastTouch.index;
+            case "Fade.exps.FadeInTime": { double[] f = fadeState(in, beh); return f == null ? 0.0 : f[1]; }
+            case "Fade.exps.WaitTime": { double[] f = fadeState(in, beh); return f == null ? 0.0 : f[2]; }
+            case "Fade.exps.FadeOutTime": { double[] f = fadeState(in, beh); return f == null ? 0.0 : f[3]; }
+            case "EightDir.exps.MaxSpeed": { double[] st = eightDir(in, beh); return st == null ? 0.0 : st[0]; }
+            case "EightDir.exps.MovingAngle": { double[] st = eightDir(in, beh); return st == null ? 0.0 : Math.toDegrees(Math.atan2(st[8], st[7])); }
+            case "XML.exps.StringValue": return xmlString(s(a[0]));
+            case "Car.exps.Speed": { double[] st = car(in, beh); return st == null ? 0.0 : st[C_S]; }
+            case "Car.exps.MaxSpeed": { double[] st = car(in, beh); return st == null ? 0.0 : st[0]; }
+            case "Car.exps.Acceleration": { double[] st = car(in, beh); return st == null ? 0.0 : st[1]; }
+            case "Car.exps.Deceleration": { double[] st = car(in, beh); return st == null ? 0.0 : st[2]; }
+            case "Car.exps.SteerSpeed": { double[] st = car(in, beh); return st == null ? 0.0 : Math.toDegrees(st[3]); }
+            case "Car.exps.DriftRecover": { double[] st = car(in, beh); return st == null ? 0.0 : Math.toDegrees(st[4]); }
+            case "Car.exps.Friction": { double[] st = car(in, beh); return st == null ? 0.0 : st[5]; }
+            case "Car.exps.MovingAngle": { double[] st = car(in, beh); return st == null ? 0.0 : Math.toDegrees(st[C_M]); }
+            case "Car.exps.VectorX": { double[] st = car(in, beh); return st == null ? 0.0 : Math.cos(st[C_M]) * st[C_S]; }
+            case "Car.exps.VectorY": { double[] st = car(in, beh); return st == null ? 0.0 : Math.sin(st[C_M]) * st[C_S]; }
+            case "Timer.exps.CurrentTime": { Map<String, double[]> m = timers.get(in); double[] tm = m == null ? null : m.get(beh + "|" + s(a[0]).toLowerCase()); return tm == null ? 0.0 : tm[0]; }
+            case "Timer.exps.TotalTime": { Map<String, double[]> m = timers.get(in); double[] tm = m == null ? null : m.get(beh + "|" + s(a[0]).toLowerCase()); return tm == null ? 0.0 : tm[1]; }
+            case "Timer.exps.Duration": { Map<String, double[]> m = timers.get(in); double[] tm = m == null ? null : m.get(beh + "|" + s(a[0]).toLowerCase()); return tm == null ? 0.0 : tm[2]; }
+            case "Bullet.exps.Speed": { double[] st = bullet(in, beh); return st == null ? 0.0 : st[0]; }
+            case "Bullet.exps.Acceleration": { double[] st = bullet(in, beh); return st == null ? 0.0 : st[8]; }
+            case "Bullet.exps.AngleOfMotion": { double[] st = bullet(in, beh); return st == null ? 0.0 : Math.toDegrees(st[6]); }
+            case "Bullet.exps.DistanceTravelled": { double[] st = bullet(in, beh); return st == null ? 0.0 : st[7]; }
+            case "Turret.exps.TargetUID": { double[] st = turretState(in, beh); return st == null || st[9] < 0 ? -1.0 : st[9]; }
+            case "Turret.exps.Range": { double[] st = turretState(in, beh); return st == null ? 0.0 : st[0]; }
+            case "Turret.exps.RateOfFire": { double[] st = turretState(in, beh); return st == null ? 0.0 : st[1]; }
+            case "Turret.exps.RotateSpeed": { double[] st = turretState(in, beh); return st == null ? 0.0 : st[3]; }
+            case "Rotate.exps.Speed": { double[] st = rotateState(in, beh); return st == null ? 0.0 : Math.toDegrees(st[0]); }
+            case "Rotate.exps.Acceleration": { double[] st = rotateState(in, beh); return st == null ? 0.0 : Math.toDegrees(st[1]); }
+            case "Sin.exps.CyclePosition": { double[] st = sinState(in, beh); return st == null ? 0.0 : st[5] / (Math.PI * 2.0); }
+            case "Sin.exps.Period": { double[] st = sinState(in, beh); return st == null ? 0.0 : st[3]; }
+            case "Sin.exps.Magnitude": { double[] st = sinState(in, beh); return st == null ? 0.0 : ((int) st[1] == 5 ? Math.toDegrees(st[4]) : st[4]); }
+            case "Sin.exps.Value": { double[] st = sinState(in, beh); return st == null ? 0.0 : sinWave((int) st[2], st[5]) * ((int) st[1] == 5 ? Math.toDegrees(st[4]) : st[4]); }
+            default: break;
+        }
+        if (fn.endsWith(".exps.Count")) return (double) liveCount(t);
+        if (fn.endsWith(".exps.PickedCount")) return (double) e.picked(t).size();
+        if (in == null) { if (!fn.startsWith("Particles.") && !fn.endsWith("exps.X") && !fn.endsWith("exps.Y") && !fn.endsWith("exps.ImagePointX") && !fn.endsWith("exps.ImagePointY") && !fn.endsWith("exps.UID")) e.note("objexp(no instance) " + fn); return null; }
+        if (fn.startsWith("Arr.")) { ArrS ar = arr(in); if (ar == null) return null;
+            switch (fn) {
+                case "Arr.exps.At": return ar.at(a.length > 0 ? i(a[0]) : 0, a.length > 1 ? i(a[1]) : 0, a.length > 2 ? i(a[2]) : 0);
+                case "Arr.exps.Width": return (double) ar.cx; case "Arr.exps.Height": return (double) ar.cy; case "Arr.exps.Depth": return (double) ar.cz;
+                case "Arr.exps.CurX": return (double) ar.curX; case "Arr.exps.CurY": return (double) ar.curY; case "Arr.exps.CurZ": return (double) ar.curZ;
+                case "Arr.exps.CurValue": return ar.at(ar.curX, ar.curY, ar.curZ);
+                case "Arr.exps.IndexOf": { for (int x = 0; x < ar.cx; x++) if (Values.cmp(ar.at(x, 0, 0), 0, a[0])) return (double) x; return -1.0; }
+                default: break; } }
+        if (fn.equals("Dictionary.exps.Get")) { Object v = dict(in).get(s(a[0])); return v == null ? (Object) 0.0 : v; }
+        String name = fn.substring(fn.indexOf("exps.") + 5);
+        switch (name) {
+            case "X": return in.x; case "Y": return in.y; case "Width": return in.w; case "Height": return in.h;
+            case "Angle": return Math.toDegrees(in.angle); case "UID": return (double) in.uid; case "Opacity": return in.opacity * 100;
+            case "LayerName": return in.layer == null ? "" : in.layer.name; case "LayerIndex": return (double) e.layout.layers.indexOf(in.layer);
+            case "AnimationFrame": return (double) in.frame; case "AnimationName": return in.anim == null ? "" : in.anim;
+            case "ImagePointX": return imagePoint(in, a.length > 0 ? a[0] : (Object) 0.0, true); case "ImagePointY": return imagePoint(in, a.length > 0 ? a[0] : (Object) 0.0, false);
+            case "Text": return in.text == null ? "" : in.text;
+            case "TextWidth": return TextLayout.estimate(in)[0];
+            case "TextHeight": return TextLayout.estimate(in)[1];
+            default: e.note("objexp " + fn); return null;
+        }
+    }
+
+    // =================================================================== loops, timers, xml
+    private GameData.Layer findLayer(Object ref) {
+        if (e.layout == null) return null;
+        if (ref instanceof String) {
+            String nm = (String) ref;
+            for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(nm)) return l;
+        }
+        int idx = i(ref);
+        return idx >= 0 && idx < e.layout.layers.size() ? e.layout.layers.get(idx) : null;
+    }
+    /** Timer entry: [current, total, duration, regular(0/1)], exact match to c2runtime.js tick/tick2. */
+    private void timerTick(double dt) {
+        if (timers.isEmpty() || dt == 0) return;
+        for (Map.Entry<GameData.Inst, Map<String, double[]>> en : timers.entrySet()) {
+            if (en.getKey().dead) continue;
+            for (double[] t : en.getValue().values()) { t[0] += dt; t[1] += dt; }
+        }
+    }
+    private void timerTick2() {
+        if (timers.isEmpty()) return;
+        for (Iterator<Map.Entry<GameData.Inst, Map<String, double[]>>> oit = timers.entrySet().iterator(); oit.hasNext();) {
+            Map.Entry<GameData.Inst, Map<String, double[]>> en = oit.next();
+            if (en.getKey().dead) { oit.remove(); continue; }
+            for (Iterator<Map.Entry<String, double[]>> it = en.getValue().entrySet().iterator(); it.hasNext();) {
+                double[] t = it.next().getValue();
+                if (t[0] >= t[2]) {
+                    if (t[3] != 0) t[0] -= Math.max(t[2], 0.001);
+                    else it.remove();
+                }
+            }
+        }
+    }
+    private boolean timerFired(GameData.Inst in, String beh, String tag) {
+        if (in == null) return false;
+        Map<String, double[]> m = timers.get(in); if (m == null) return false;
+        double[] t = m.get(beh + "|" + tag.toLowerCase());
+        return t != null && t[0] >= t[2];
+    }
+
+    /** Creates the iterator for a looping condition (the engine drives it). */
+    public Engine.Loop loop(final String fn, final Cnd c) {
+        final Object[] a = e.evalParams(c.params, c.objType);
+        switch (fn) {
+            case "system.cnds.Repeat": { final int count = i(a[0]); return new Engine.Loop() { public boolean next() { return ++index < count; } }; }
+            case "system.cnds.For": { final int from = i(a[1]), to = i(a[2]); final String nm = s(a[0]);
+                return new Engine.Loop() { { name = nm; index = from - 1; } public boolean next() { return ++index <= to; } }; }
+            case "system.cnds.While": return new Engine.Loop() { public boolean next() { index++; return true; } };
+            case "system.cnds.ForEach": case "system.cnds.ForEachOrdered": {
+                final GameData.Type t = e.data.types.get(i(a[0]));
+                final List<GameData.Inst> items = e.picked(t);
+                if (fn.endsWith("Ordered")) {
+                    final Map<GameData.Inst, Double> key = new IdentityHashMap<GameData.Inst, Double>();
+                    for (GameData.Inst x : items) { t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(x)); e.ownerType = t.index; e.solIndex = 0; key.put(x, n(e.eval(c.params.get(1).expr))); }
+                    final boolean desc = i(a[2]) == 1;
+                    Collections.sort(items, new Comparator<GameData.Inst>() { public int compare(GameData.Inst p, GameData.Inst q) { int r = Double.compare(key.get(p), key.get(q)); return desc ? -r : r; } });
+                }
+                return new Engine.Loop() { public boolean next() { if (++index >= items.size()) return false; t.solAll = false; t.sol = new ArrayList<GameData.Inst>(Collections.singletonList(items.get(index))); if (t.container != null) e.syncContainer(t); return true; } };
+            }
+            case "Arr.cnds.ArrForEach": {
+                final GameData.Inst ai = first(e.data.types.get(c.objType)); final ArrS ar = arr(ai); final int dims = i(a[0]);
+                if (ar == null) return new Engine.Loop() { public boolean next() { return false; } };
+                final int ny = dims >= 1 ? ar.cy : 1, nz = dims >= 2 ? ar.cz : 1, total = ar.cx * ny * nz;
+                return new Engine.Loop() { public boolean next() { if (++index >= total) return false; ar.curX = index / (ny * nz); ar.curY = (index / nz) % ny; ar.curZ = index % nz; return true; } };
+            }
+            case "XML.cnds.ForEach": {
+                final List<org.w3c.dom.Node> nodes = xmlNodes(s(a[0]));
+                return new Engine.Loop() {
+                    public boolean next() { if (++index >= nodes.size()) return false; xmlStack.push(nodes.get(index)); return true; }
+                    public void iterEnd() { if (!xmlStack.isEmpty()) xmlStack.pop(); } };
+            }
+            default: return null;
+        }
+    }
+    private javax.xml.xpath.XPath xp;
+    private final Map<String, javax.xml.xpath.XPathExpression> xpCache = new HashMap<String, javax.xml.xpath.XPathExpression>();
+    private javax.xml.xpath.XPathExpression xpath(String expr) throws Exception {
+        javax.xml.xpath.XPathExpression x = xpCache.get(expr);
+        if (x == null) { if (xp == null) xp = javax.xml.xpath.XPathFactory.newInstance().newXPath(); x = xp.compile(expr); xpCache.put(expr, x); }
+        return x;
+    }
+    /** Very small XPath subset (a/b, /a/b, @attr, text(), .) evaluated directly on the DOM: the JDK XPath engine is ~100x slower. Returns null if unsupported. */
+    private List<org.w3c.dom.Node> fastPath(String expr, org.w3c.dom.Node ctx) {
+        if (expr.indexOf('[') >= 0 || expr.indexOf('*') >= 0 || expr.indexOf("//") >= 0 || expr.indexOf('(') != expr.lastIndexOf('(') || expr.indexOf('|') >= 0 || expr.indexOf("..") >= 0) return null;
+        List<org.w3c.dom.Node> cur = new ArrayList<org.w3c.dom.Node>();
+        String[] steps = expr.split("/");
+        int from = 0;
+        if (expr.startsWith("/")) { cur.add(xmlDoc); from = 1; } else cur.add(ctx);
+        for (int k = from; k < steps.length; k++) {
+            String st = steps[k]; if (st.length() == 0 || st.equals(".")) continue;
+            List<org.w3c.dom.Node> nx = new ArrayList<org.w3c.dom.Node>();
+            for (org.w3c.dom.Node n : cur) {
+                if (st.equals("text()")) { for (org.w3c.dom.Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) if (c.getNodeType() == org.w3c.dom.Node.TEXT_NODE || c.getNodeType() == org.w3c.dom.Node.CDATA_SECTION_NODE) nx.add(c); }
+                else if (st.charAt(0) == '@') { org.w3c.dom.NamedNodeMap m = n.getAttributes(); org.w3c.dom.Node at = m == null ? null : m.getNamedItem(st.substring(1)); if (at != null) nx.add(at); }
+                else if (st.indexOf('(') >= 0 || st.indexOf('=') >= 0 || st.indexOf(':') >= 0) return null;
+                else for (org.w3c.dom.Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) if (c.getNodeType() == org.w3c.dom.Node.ELEMENT_NODE && c.getNodeName().equals(st)) nx.add(c);
+            }
+            cur = nx;
+        }
+        return cur;
+    }
+    private org.w3c.dom.Node xmlContext() { return xmlStack.isEmpty() ? (xmlDoc == null ? null : xmlDoc.getDocumentElement()) : xmlStack.peek(); }
+    private List<org.w3c.dom.Node> xmlNodes(String xpath) {
+        List<org.w3c.dom.Node> r = new ArrayList<org.w3c.dom.Node>(); org.w3c.dom.Node ctx = xmlContext(); if (ctx == null) return r;
+        List<org.w3c.dom.Node> fast = fastPath(xpath, ctx); if (fast != null) return fast;
+        try { org.w3c.dom.NodeList l = (org.w3c.dom.NodeList) xpath(xpath).evaluate(ctx, javax.xml.xpath.XPathConstants.NODESET);
+              for (int k = 0; k < l.getLength(); k++) r.add(l.item(k)); } catch (Exception ex) { /* bad xpath -> no nodes */ }
+        return r;
+    }
+    private String xmlString(String xpath) {
+        org.w3c.dom.Node ctx = xmlContext(); if (ctx == null) return "";
+        List<org.w3c.dom.Node> fast = fastPath(xpath, ctx); if (fast != null) { if (fast.isEmpty()) return ""; String v = fast.get(0).getNodeValue(); return v == null ? "" : v; }
+        try { org.w3c.dom.Node r = (org.w3c.dom.Node) xpath(xpath).evaluate(ctx, javax.xml.xpath.XPathConstants.NODE);
+              return r == null || r.getNodeValue() == null ? "" : r.getNodeValue(); } catch (Exception ex) { return ""; }
+    }
+
+    /** World position of an image point (index 1.., or name; 0 = origin), exactly like the original runtime. */
+    double imagePoint(GameData.Inst in, Object imgpt, boolean getX) {
+        GameData.Frame f = frame(in);
+        if (f == null) return getX ? in.x : in.y;
+        int idx = -1;
+        if (imgpt instanceof String) { for (int k = 0; k < f.pts.size(); k++) if (((String) f.pts.get(k)[0]).equalsIgnoreCase((String) imgpt)) idx = k; }
+        else idx = (int) Math.floor(n(imgpt) - 1);
+        if (idx < 0 || idx >= f.pts.size()) return getX ? in.x : in.y;
+        double x = ((Double) f.pts.get(idx)[1] - f.hx) * in.w, y = ((Double) f.pts.get(idx)[2] - f.hy) * in.h;
+        double ca = Math.cos(in.angle), sa = Math.sin(in.angle);
+        double xt = x * ca - y * sa; y = y * ca + x * sa; x = xt;
+        return getX ? in.x + x : in.y + y;
+    }
+
+    // =================================================================== behaviours
+    private int liveCount(GameData.Type t) { int c = 0; for (GameData.Inst x : t.live) if (!x.dead) c++; return c; }
+    private GameData.Inst first(GameData.Type t) { return e.pickFirst(t); }
+    private GameData.Frame frame(GameData.Inst in) {
+        List<GameData.Frame> fr = in.anim != null && in.type.anims.containsKey(in.anim) ? in.type.anims.get(in.anim) : in.type.firstAnim;
+        return fr == null || fr.isEmpty() ? null : fr.get(Math.max(0, Math.min(in.frame, fr.size() - 1)));
+    }
+    /** Updates sprite size (preserving scale & mirror sign) and hotspot when its animation frame changes, matching Construct 2. */
+    private static void applyFrameChange(GameData.Inst in, GameData.Frame oldF, GameData.Frame newF) {
+        if (newF == null) return;
+        if (oldF != null && oldF != newF) {
+            if (oldF.w > 0 && newF.w > 0 && oldF.w != newF.w && in.w != 0) in.w = (in.w / oldF.w) * newF.w;
+            if (oldF.h > 0 && newF.h > 0 && oldF.h != newF.h && in.h != 0) in.h = (in.h / oldF.h) * newF.h;
+        }
+        in.hx = newF.hx;
+        in.hy = newF.hy;
+    }
+    /** Bullet state: [0=speed, 1=initAccel, 2=gravity, 3=bounceOffSolids, 4=setAngle, 5=enabled, 6=angleOfMotion, 7=travelled, 8=accel, 9=lastKnownAngle]. */
+    private double[] bullet(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 10) {
+            int origLen = p.length;
+            double[] q = Arrays.copyOf(p, 10);
+            if (origLen < 7) q[6] = in.angle;
+            if (origLen < 9) q[8] = origLen > 1 ? p[1] : 0;
+            q[9] = in.angle;
+            in.beh.put(name, q); p = q;
+        }
+        return p;
+    }
+    private void syncBulletAngles(GameData.Inst in) {
+        for (int b = 0; b < in.type.bk.length; b++) {
+            if (in.type.bk[b] == Engine.K_BULLET) {
+                double[] bst = bullet(in, in.type.behaviors.get(b));
+                if (bst != null && bst[4] != 0) { bst[6] = in.angle; bst[9] = in.angle; }
+            }
+        }
+    }
+    /** Turret state: [0=range, 1=rof, 2=rotate, 3=rotSpeed(deg/s), 4=targetMode(0=first,1=nearest), 5=predictive, 6=projSpeed, 7=cells, 8=enabled, 9=targetUid, 10=lastTX, 11=lastTY, 12=shootTimer, 13=hasPrevT]. */
+    private double[] turretState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 14) {
+            int origLen = p.length;
+            double[] q = Arrays.copyOf(p, 14);
+            if (origLen < 9) q[8] = 1;
+            q[9] = -1;
+            in.beh.put(name, q); p = q;
+        }
+        return p;
+    }
+    private void turretTick(GameData.Inst in, String name, double dt) {
+        if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
+        double[] st = turretState(in, name);
+        if (st == null) return;
+        if (st[8] == 0) {
+            if (st[9] >= 0) { st[9] = -1; st[13] = 0; }
+            return;
+        }
+        double range = st[0], r2 = range * range;
+        GameData.Inst cur = st[9] >= 0 ? e.byUid((int) st[9]) : null;
+        if (cur != null && (cur.dead || (cur.x - in.x) * (cur.x - in.x) + (cur.y - in.y) * (cur.y - in.y) > r2)) {
+            cur = null; st[9] = -1; st[13] = 0;
+        }
+        List<GameData.Type> tlist = turretTargets.get(in.type.index + "|" + name);
+        boolean nearestMode = (int) st[4] == 1;
+        if (tlist != null && !tlist.isEmpty() && (cur == null || nearestMode)) {
+            GameData.Inst best = cur;
+            double bestD2 = cur != null ? (cur.x - in.x) * (cur.x - in.x) + (cur.y - in.y) * (cur.y - in.y) : r2 + 1.0;
+            outer:
+            for (int ti = 0; ti < tlist.size(); ti++) {
+                GameData.Type tt = tlist.get(ti);
+                for (int k = 0, n = tt.live.size(); k < n; k++) {
+                    GameData.Inst cand = tt.live.get(k);
+                    if (cand.dead || cand == in) continue;
+                    double dx = cand.x - in.x, dy = cand.y - in.y, d2 = dx * dx + dy * dy;
+                    if (d2 > r2) continue;
+                    if (!nearestMode) { best = cand; break outer; }
+                    if (d2 < bestD2) { bestD2 = d2; best = cand; }
+                }
+            }
+            if (best != cur) {
+                cur = best;
+                if (cur != null) {
+                    st[9] = cur.uid; st[10] = cur.x; st[11] = cur.y; st[13] = 1;
+                    e.fire(in.type.index, "Turret.cnds.OnTargetAcquired", in);
+                } else {
+                    st[9] = -1; st[13] = 0;
+                }
+            }
+        }
+        if (cur != null && !cur.dead) {
+            double tx = cur.x, ty = cur.y;
+            if (st[5] != 0 && st[6] > 1.0 && st[13] != 0 && dt > 1e-4) {
+                double dx = cur.x - in.x, dy = cur.y - in.y;
+                double dist = Math.hypot(dx, dy);
+                if (dist > 45.0) {
+                    double vx = (cur.x - st[10]) / dt, vy = (cur.y - st[11]) / dt;
+                    double s = st[6];
+                    double v2 = vx * vx + vy * vy;
+                    // Exact Construct 2 quadratic intercept: only lead when projectile/chaser speed exceeds target speed
+                    if (v2 > 1.0 && v2 < 640000.0 && s * s > v2) {
+                        double a = v2 - s * s;
+                        double b = 2.0 * (dx * vx + dy * vy);
+                        double c = dx * dx + dy * dy;
+                        double disc = b * b - 4.0 * a * c;
+                        if (disc >= 0) {
+                            double sq = Math.sqrt(disc);
+                            double t1 = (-b - sq) / (2.0 * a), t2 = (-b + sq) / (2.0 * a);
+                            double tLead = (t1 > 0 && t2 > 0) ? Math.min(t1, t2) : (t1 > 0 ? t1 : t2);
+                            if (tLead > 0) {
+                                double blend = Math.min(1.0, (dist - 45.0) / 60.0);
+                                double lead = Math.min(0.45, tLead) * blend;
+                                tx = cur.x + vx * lead; ty = cur.y + vy * lead;
+                            }
+                        }
+                    }
+                }
+            }
+            st[10] = cur.x; st[11] = cur.y; st[13] = 1;
+            if (st[2] != 0) {
+                double want = Math.atan2(ty - in.y, tx - in.x);
+                double diff = Math.atan2(Math.sin(want - in.angle), Math.cos(want - in.angle));
+                double maxStep = Math.toRadians(st[3]) * dt;
+                if (Math.abs(diff) <= maxStep) in.angle = want;
+                else in.angle += (diff > 0 ? maxStep : -maxStep);
+                syncBulletAngles(in);
+            }
+        }
+    }
+    private void bulletTick(GameData.Inst in, String name, double dt) {
+        if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
+        double[] st = bullet(in, name);
+        if (st == null) return;
+        if (st[4] != 0 && in.angle != st[9]) { st[6] = in.angle; st[9] = in.angle; }
+        if (st[5] == 0) return;
+        // Enemy melee swings (t195 where owner v1 != player t172) stay strictly close-range instead of lunging 30+ px forward
+        if (in.type.index == 195 && in.vars.length > 1) {
+            int ownerUid = (int) Values.num(in.vars[1]);
+            GameData.Inst pcb = e.data.types.get(172).live.isEmpty() ? null : e.data.types.get(172).live.get(0);
+            if (pcb != null && ownerUid > 0 && ownerUid != pcb.uid) {
+                if (st[0] > 45.0) st[0] = 45.0;
+                if (st[7] >= 10.0) { e.destroy(in); return; }
+            }
+        }
+        if (st[8] != 0) st[0] += st[8] * dt;
+        if (st[2] != 0) {
+            double vx = Math.cos(st[6]) * st[0], vy = Math.sin(st[6]) * st[0] + st[2] * dt;
+            st[0] = Math.hypot(vx, vy);
+            st[6] = Math.atan2(vy, vx);
+            if (st[4] != 0) { in.angle = st[6]; st[9] = in.angle; }
+        }
+        double d = st[0] * dt;
+        if (d == 0) return;
+        boolean bounceSolids = st[3] != 0 && !e.solidTypes.isEmpty();
+        if (!bounceSolids) {
+            in.x += Math.cos(st[6]) * d;
+            in.y += Math.sin(st[6]) * d;
+            st[7] += Math.abs(d);
+            return;
+        }
+        if (solidHit(in)) pushOutSolidNearest(in, 16);
+        int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
+        double sd = d / steps;
+        for (int s = 0; s < steps; s++) {
+            double ox = in.x, oy = in.y;
+            double dx = Math.cos(st[6]) * sd, dy = Math.sin(st[6]) * sd;
+            in.x = ox + dx; in.y = oy + dy;
+            if (!solidHit(in)) {
+                st[7] += Math.abs(sd);
+                continue;
+            }
+            in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
+            in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
+            if (hitX && !hitY) {
+                in.x = ox; in.y = oy + dy;
+                st[6] = Math.atan2(Math.sin(st[6]), -Math.cos(st[6]));
+            } else if (hitY && !hitX) {
+                in.x = ox + dx; in.y = oy;
+                st[6] = Math.atan2(-Math.sin(st[6]), Math.cos(st[6]));
+            } else {
+                in.x = ox; in.y = oy;
+                double nx = 0, ny = 0;
+                for (int dir = 0; dir < 8; dir++) {
+                    in.x = ox + PUSH_DX[dir] * 4.0; in.y = oy + PUSH_DY[dir] * 4.0;
+                    if (!solidHit(in)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
+                }
+                in.x = ox; in.y = oy;
+                if (nx != 0 || ny != 0) {
+                    double nAng = Math.atan2(ny, nx);
+                    st[6] = nAng * 2.0 - Math.PI - st[6];
+                } else {
+                    st[6] += Math.PI;
+                }
+            }
+            if (st[4] != 0) { in.angle = st[6]; st[9] = in.angle; }
+            break;
+        }
+    }
+    private void bounceBulletOffType(GameData.Inst in, double[] st, GameData.Type ot) {
+        if (in == null || st == null || ot == null || !in.collisionsEnabled) return;
+        double[] mine = worldPoly(in);
+        GameData.Inst hitObj = null;
+        List<GameData.Inst> cand = ot.live;
+        for (int k = 0, n = cand.size(); k < n; k++) {
+            GameData.Inst o = cand.get(k);
+            if (o.dead || o == in || !o.collisionsEnabled) continue;
+            if (o.type.plugin == GameData.P_TILEMAP) {
+                if (tilemapHit(in, o, mine)) { hitObj = o; break; }
+            } else if (overlaps(in, o)) {
+                hitObj = o; break;
+            }
+        }
+        if (hitObj == null) return;
+        double vx = Math.cos(st[6]), vy = Math.sin(st[6]);
+        double ox = in.x, oy = in.y;
+        for (int step = 1; step <= 16; step++) {
+            in.x = ox - vx * step; in.y = oy - vy * step;
+            boolean still = hitObj.type.plugin == GameData.P_TILEMAP ? tilemapHit(in, hitObj, worldPoly(in)) : overlaps(in, hitObj);
+            if (!still) break;
+        }
+        double fx = in.x, fy = in.y;
+        in.x = fx + vx * 4.0; in.y = fy;
+        boolean hitX = hitObj.type.plugin == GameData.P_TILEMAP ? tilemapHit(in, hitObj, worldPoly(in)) : overlaps(in, hitObj);
+        in.x = fx; in.y = fy + vy * 4.0;
+        boolean hitY = hitObj.type.plugin == GameData.P_TILEMAP ? tilemapHit(in, hitObj, worldPoly(in)) : overlaps(in, hitObj);
+        in.x = fx; in.y = fy;
+        if (hitX && !hitY) st[6] = Math.atan2(vy, -vx);
+        else if (hitY && !hitX) st[6] = Math.atan2(-vy, vx);
+        else st[6] += Math.PI;
+        if (st[4] != 0) { in.angle = st[6]; st[9] = in.angle; }
+    }
+    /** EightDir state: [maxSpeed, accel, decel, dirs, setAngle, defaultControls, enabled, vx, vy, vectorSetThisTick, -, left, right, up, down]. */
+    // =================================================================== Audio plugin
+    private static final class Snd { long h; String tag; double base, minDist, falloff, maxDist; GameData.Type objType; GameData.Inst obj; double px, py; boolean positional, ended, loop; }
+    private final List<Snd> sounds = new ArrayList<Snd>();
+    private int listenerType = -1; private double masterDb = 0; private final Set<String> mutedTags = new HashSet<String>();
+    private static double dbToGain(double db) { return Math.pow(10, db / 20.0); }
+    private double positionalGain(Snd s) {                                                    // inverse distance model of the original plugin (reference distance 600)
+        GameData.Inst l = listenerType >= 0 ? first(e.data.types.get(listenerType)) : null; if (l == null) return 1;
+        double px = s.obj != null && !s.obj.dead ? s.obj.x : s.px, py = s.obj != null && !s.obj.dead ? s.obj.y : s.py;
+        double d = Math.hypot(px - l.x, py - l.y), ref = 600, max = 10000;
+        d = Math.max(ref, Math.min(max, d)); return ref / (ref + 1.0 * (d - ref));
+    }
+    private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
+        if (e.audio == null || name == null || name.isEmpty()) return;
+        name = name.toLowerCase();
+        Snd s = new Snd(); s.tag = tag == null ? "" : tag.toLowerCase(); s.base = dbToGain(db); s.loop = loop; s.positional = positional;
+        if (positional) { s.objType = ot; s.obj = ot == null ? null : first(ot); s.px = x; s.py = y; if (ot != null && s.obj == null) return; }
+        double g = s.base * (positional ? positionalGain(s) : 1);
+        s.h = e.audio.play(name, loop, g); if (s.h == 0) return;
+        if (!s.tag.isEmpty() && mutedTags.contains(s.tag)) e.audio.setGain(s.h, 0);
+        sounds.add(s);
+    }
+    /** Called every tick: keeps positional sounds following their object and reports finished sounds (Audio: On ended). */
+    void audioTick() {
+        if (e.audio == null || sounds.isEmpty()) return;
+        for (int k = sounds.size() - 1; k >= 0; k--) {
+            Snd s = sounds.get(k);
+            if (!e.audio.isPlaying(s.h)) { sounds.remove(k); if (!s.tag.isEmpty()) e.fire(typeOfAudio(), "Audio.cnds.OnEnded", null, s.tag); continue; }
+            if (s.positional && !(s.tag.length() > 0 && mutedTags.contains(s.tag))) e.audio.setGain(s.h, s.base * positionalGain(s));
+        }
+    }
+    private int typeOfAudio() { return e.typeOfPlugin(PL_AUDIO); }
+    private boolean audioIsTagPlaying(String tag) { tag = tag.toLowerCase(); for (Snd s : sounds) if (s.tag.equals(tag) && e.audio != null && e.audio.isPlaying(s.h)) return true; return false; }
+    private void audioForTag(String tag, int op, double v) {
+        tag = tag.toLowerCase();
+        for (int k = sounds.size() - 1; k >= 0; k--) { Snd s = sounds.get(k); if (!s.tag.equals(tag)) continue;
+            switch (op) { case 0: e.audio.stop(s.h); sounds.remove(k); break; case 1: e.audio.setRate(s.h, v); break; case 2: e.audio.pause(s.h, v != 0); break;
+                case 3: e.audio.setGain(s.h, v == 0 ? s.base : 0); break; default: break; } }
+    }
+
+    // ---- Car behaviour (properties: max speed, acceleration, deceleration, steer speed, drift recover, friction, set angle, default controls, enabled)
+    static final int C_S = 9, C_A = 10, C_M = 11, C_L = 12, C_R = 13, C_U = 14, C_D = 15, C_IGN = 16, C_LASTA = 17, C_LEN = 18;
+    private double[] car(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < C_LEN) { double[] q = new double[C_LEN]; System.arraycopy(p, 0, q, 0, Math.min(p.length, 9)); q[3] = Math.toRadians(q[3]); q[4] = Math.toRadians(q[4]); q[C_A] = in.angle; q[C_M] = in.angle; q[C_LASTA] = in.angle; in.beh.put(name, q); p = q; }
+        return p;
+    }
+    private static double clampAngle(double a) { a = a % (Math.PI * 2); return a < 0 ? a + Math.PI * 2 : a; }
+    private static double angleDiff(double a, double b) { double d = Math.abs(clampAngle(a) - clampAngle(b)); return d > Math.PI ? Math.PI * 2 - d : d; }
+    private static boolean angleClockwise(double a, double b) { return Math.sin(clampAngle(b) - clampAngle(a)) < 0 ? false : true; }
+    private void carTick(GameData.Inst in, String name, double dt) {
+        double[] c = car(in, name); if (c == null) return;
+        boolean left = c[C_L] != 0, right = c[C_R] != 0, up = c[C_U] != 0, down = c[C_D] != 0;
+        c[C_L] = c[C_R] = c[C_U] = c[C_D] = 0;
+        if (c[8] == 0) return;                                                                 // disabled
+        boolean setAngle = c[6] == 1;
+        if (setAngle && in.angle != c[C_LASTA]) { c[C_A] = in.angle; c[C_M] = in.angle; c[C_LASTA] = in.angle; }
+        if (c[C_IGN] != 0) left = right = up = down = false;
+        double maxs = c[0], acc = c[1], dec = c[2], steer = c[3], drift = c[4], fric = c[5];
+        if (up && !down) { c[C_S] += acc * dt; if (c[C_S] > maxs) c[C_S] = maxs; }
+        if (down && !up) { c[C_S] -= dec * dt; if (c[C_S] < -maxs) c[C_S] = -maxs; }
+        if (down == up) {
+            if (c[C_S] > 0) { c[C_S] -= dec * dt * 0.1; if (c[C_S] < 0) c[C_S] = 0; }
+            else if (c[C_S] < 0) { c[C_S] += dec * dt * 0.1; if (c[C_S] > 0) c[C_S] = 0; }
+        }
+        if (c[C_S] < 0) { boolean t = left; left = right; right = t; }
+        if (left && !right) c[C_A] = clampAngle(c[C_A] - steer * dt * (Math.abs(c[C_S]) / maxs));
+        if (right && !left) c[C_A] = clampAngle(c[C_A] + steer * dt * (Math.abs(c[C_S]) / maxs));
+        double recover = drift * dt, diff = angleDiff(c[C_A], c[C_M]);
+        if (diff > Math.toRadians(90)) recover += diff - Math.toRadians(90);
+        if (diff <= recover) c[C_M] = clampAngle(c[C_A]);
+        else if (angleClockwise(c[C_A], c[C_M])) c[C_M] = clampAngle(c[C_M] + recover);
+        else c[C_M] = clampAngle(c[C_M] - recover);
+        if (!e.solidTypes.isEmpty() && solidHit(in)) pushOutSolidNearest(in, 20);
+        double lx = in.x, ly = in.y;
+        if (c[C_S] != 0 && dt != 0) {
+            in.x += Math.cos(c[C_M]) * c[C_S] * dt; in.y += Math.sin(c[C_M]) * c[C_S] * dt;
+            if (setAngle) { in.angle = c[C_A]; c[C_LASTA] = c[C_A]; }
+            if (!e.solidTypes.isEmpty() && solidHit(in)) {                                     // hit a solid: bounce back (the original bounces along the wall normal)
+                in.x = lx; in.y = ly; c[C_S] = Math.abs(c[C_S]); c[C_M] = clampAngle(c[C_M] + Math.PI); c[C_S] *= (1 - fric);
+            }
+        } else if (setAngle && in.angle != c[C_A]) { in.angle = c[C_A]; c[C_LASTA] = c[C_A]; }
+    }
+    private double[] eightDir(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 15) { p = Arrays.copyOf(p, 15); in.beh.put(name, p); }
+        return p;
+    }
+    /** Collision polygon of an instance in world coordinates (x,y pairs): the frame's polygon scaled to the object size, rotated and moved to the origin; a box when the frame has none. */
+    private static double[] worldPoly(GameData.Inst i) {
+        // Align narrow pole/tree solid bases (t336 f10/f23/f27) with visual trunk/pole bottoms so player's 30x30 feet do not poke below them from above
+        if (i.type.index == 336 && i.angle == 0) {
+            if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
+            if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
+            if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
+            // t310 vertical park/basketball-court fence: trim 20px of top-rail air so corners flush with horizontal fence base
+            if (i.frame == 13) return new double[]{i.x - 4, i.y - 4, i.x + 4, i.y - 4, i.x + 4, i.y + 28, i.x - 4, i.y + 28};
+        }
+        // t249 vertical chainlink fence: close 4px corner pocket against t248 horizontal fence without protruding above it
+        if (i.type.index == 339 && i.frame == 7 && i.angle == 0) {
+            return new double[]{i.x - 12, i.y - 22, i.x - 3, i.y - 22, i.x - 3, i.y + 48, i.x - 12, i.y + 48};
+        }
+        // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
+        int ti = i.type.index;
+        if (isHumanoidEnemyHitbox(ti)) {
+            return new double[]{i.x - 8, i.y - 11, i.x + 8, i.y - 11, i.x + 8, i.y + 11, i.x - 8, i.y + 11};
+        }
+        if (ti == 710) { // zed_screamer_skin
+            return new double[]{i.x - 9, i.y - 11, i.x + 9, i.y - 11, i.x + 9, i.y + 11, i.x - 9, i.y + 11};
+        }
+        if (ti == 847) { // zed_tank_skin (40x40)
+            return new double[]{i.x - 12, i.y - 14, i.x + 12, i.y - 14, i.x + 12, i.y + 14, i.x - 12, i.y + 14};
+        }
+        GameData.Frame fr = null;
+        List<GameData.Frame> fl = i.type.anims.get(i.anim); if (fl == null) fl = i.type.firstAnim;
+        if (fl != null && !fl.isEmpty()) fr = fl.get(Math.max(0, Math.min(fl.size() - 1, i.frame)));
+        double w = i.w, h = i.h, c = Math.cos(i.angle), s = Math.sin(i.angle);
+        double[] p;
+        if (fr != null && fr.poly != null) {
+            p = new double[fr.poly.length];
+            for (int q = 0; q < p.length; q += 2) { double x = fr.poly[q] * w, y = fr.poly[q + 1] * h; p[q] = i.x + x * c - y * s; p[q + 1] = i.y + y * c + x * s; }
+        } else {
+            double[] xs = {-i.hx * w, (1 - i.hx) * w, (1 - i.hx) * w, -i.hx * w}, ys = {-i.hy * h, -i.hy * h, (1 - i.hy) * h, (1 - i.hy) * h};
+            p = new double[8];
+            for (int q = 0; q < 4; q++) { p[q * 2] = i.x + xs[q] * c - ys[q] * s; p[q * 2 + 1] = i.y + ys[q] * c + xs[q] * s; }
+        }
+        return p;
+    }
+    private static boolean segHit(double ax, double ay, double bx, double by, double cx, double cy, double dx, double dy) {
+        double d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+        double d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx), d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+        return ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0));
+    }
+    private static boolean inside(double[] p, double x, double y) {
+        boolean in = false;
+        for (int a = 0, n = p.length / 2, b = n - 1; a < n; b = a++) {
+            double ax = p[a * 2], ay = p[a * 2 + 1], bx = p[b * 2], by = p[b * 2 + 1];
+            if (((ay > y) != (by > y)) && (x < (bx - ax) * (y - ay) / (by - ay) + ax)) in = !in;
+        }
+        return in;
+    }
+    /** Polygon overlap like the original runtime: the outlines cross, or one polygon lies inside the other. */
+    private static boolean polyOverlap(double[] a, double[] b) {
+        double aminx = 1e18, amaxx = -1e18, aminy = 1e18, amaxy = -1e18, bminx = 1e18, bmaxx = -1e18, bminy = 1e18, bmaxy = -1e18;
+        for (int q = 0; q < a.length; q += 2) { aminx = Math.min(aminx, a[q]); amaxx = Math.max(amaxx, a[q]); aminy = Math.min(aminy, a[q + 1]); amaxy = Math.max(amaxy, a[q + 1]); }
+        for (int q = 0; q < b.length; q += 2) { bminx = Math.min(bminx, b[q]); bmaxx = Math.max(bmaxx, b[q]); bminy = Math.min(bminy, b[q + 1]); bmaxy = Math.max(bmaxy, b[q + 1]); }
+        if (amaxx <= bminx || bmaxx <= aminx || amaxy <= bminy || bmaxy <= aminy) return false;
+        int na = a.length / 2, nb = b.length / 2;
+        for (int i = 0; i < na; i++) { int i2 = (i + 1) % na;
+            for (int j = 0; j < nb; j++) { int j2 = (j + 1) % nb;
+                if (segHit(a[i * 2], a[i * 2 + 1], a[i2 * 2], a[i2 * 2 + 1], b[j * 2], b[j * 2 + 1], b[j2 * 2], b[j2 * 2 + 1])) return true; } }
+        return inside(a, b[0], b[1]) || inside(b, a[0], a[1]);
+    }
+    private static boolean isHumanoidEnemyHitbox(int ti) {
+        switch (ti) {
+            case 212: case 577: case 578: case 716: case 394: case 581: case 582:
+            case 197: case 575: case 576: case 579: case 580: case 593: case 712: case 778:
+            case 723: case 726: case 885:
+            case 540: case 243: case 549: case 827: case 522:
+                return true;
+            default: return false;
+        }
+    }
+    private static boolean isCombatAttacker(int ti) {
+        return isHumanoidEnemyHitbox(ti) || ti == 847 || ti == 710 || ti == 469 || ti == 195;
+    }
+    private static double[] playerCombatPoly(GameData.Inst p) {
+        return new double[]{p.x - 8, p.y - 11, p.x + 8, p.y - 11, p.x + 8, p.y + 11, p.x - 8, p.y + 11};
+    }
+    private static boolean overlaps(GameData.Inst a, GameData.Inst b) {
+        if (!a.collisionsEnabled || !b.collisionsEnabled) return false;
+        double dx = b.x - a.x, dy = b.y - a.y, rr = Math.hypot(a.w, a.h) + Math.hypot(b.w, b.h);
+        if (dx * dx + dy * dy > rr * rr) return false;                                          // cheap reject before any allocation
+        double[] pa = (a.type.index == 172 && isCombatAttacker(b.type.index)) ? playerCombatPoly(a) : worldPoly(a);
+        double[] pb = (b.type.index == 172 && isCombatAttacker(a.type.index)) ? playerCombatPoly(b) : worldPoly(b);
+        return polyOverlap(pa, pb);
+    }
+    /** Tile polygon in world coordinates for the tile at (tx,ty) of a tilemap, with the flip flags applied; null when the tile has no polygon. */
+    private static final double[] FULL_TILE = {0, 0, 1, 0, 1, 1, 0, 1};
+    private static double[] tilePoly(GameData.Inst tm, int tx, int ty) {
+        int id = tm.tiles[ty * tm.mapW + tx]; if (id == -1) return null;
+        int tid = id & Tilemap.ID_MASK; double[][] polys = tm.type.tilePolys;
+        double[] src = (polys == null || tid < 0 || tid >= polys.length) ? null : polys[tid];
+        if (src == null) src = FULL_TILE;                                                          // a tile without polygon collides as a whole tile (original runtime)
+        boolean fh = (id & Tilemap.FLIP_H) != 0, fv = (id & Tilemap.FLIP_V) != 0, fd = (id & Tilemap.FLIP_D) != 0;
+        double[] o = new double[src.length]; double ox = tm.x + tx * tm.tileW, oy = tm.y + ty * tm.tileH;
+        for (int q = 0; q < src.length; q += 2) {
+            double px = src[q], py = src[q + 1];
+            if (fd) { double t = px; px = py; py = t; }
+            if (fh) px = 1 - px; if (fv) py = 1 - py;
+            o[q] = ox + px * tm.tileW; o[q + 1] = oy + py * tm.tileH;
+        }
+        return o;
+    }
+    private boolean tilemapHit(GameData.Inst in, GameData.Inst tm, double[] mine) {
+        if (tm.tiles == null || tm.tileW <= 0 || tm.tileH <= 0) return false;
+        double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
+        for (int q = 0; q < mine.length; q += 2) { minx = Math.min(minx, mine[q]); maxx = Math.max(maxx, mine[q]); miny = Math.min(miny, mine[q + 1]); maxy = Math.max(maxy, mine[q + 1]); }
+        if (maxx < tm.x || minx > tm.x + tm.w || maxy < tm.y || miny > tm.y + tm.h) return false;     // only inside the object's box (the game shrinks it to 1x1 to switch the collision off)
+        int x0 = (int) Math.floor((minx - tm.x) / tm.tileW), x1 = (int) Math.floor((maxx - tm.x) / tm.tileW), y0 = (int) Math.floor((miny - tm.y) / tm.tileH), y1 = (int) Math.floor((maxy - tm.y) / tm.tileH);
+        for (int ty = Math.max(0, y0); ty <= Math.min(tm.mapH - 1, y1); ty++) for (int tx = Math.max(0, x0); tx <= Math.min(tm.mapW - 1, x1); tx++) {
+            double[] p = tilePoly(tm, tx, ty);
+            if (p != null && polyOverlap(mine, p)) return true;
+        }
+        return false;
+    }
+    // =================================================================== spatial broadphase grid for Solids + LOS raycasting
+    private static final double SOLID_CELL = 160.0;
+    private static final class SolidEntry {
+        final GameData.Inst in; final double[] poly; final double minX, minY, maxX, maxY;
+        SolidEntry(GameData.Inst in, double[] poly, double minX, double minY, double maxX, double maxY) {
+            this.in = in; this.poly = poly; this.minX = minX; this.minY = minY; this.maxX = maxX; this.maxY = maxY;
+        }
+    }
+    private boolean solidGridDirty = true;
+    private final Map<Long, List<SolidEntry>> solidCells = new HashMap<Long, List<SolidEntry>>();
+    private final List<GameData.Inst> solidTilemaps = new ArrayList<GameData.Inst>();
+    private final IdentityHashMap<GameData.Inst, Integer> solidSeen = new IdentityHashMap<GameData.Inst, Integer>();
+    private int solidStamp = 1;
+    void markSolidGridDirty() { solidGridDirty = true; }
+    private static long cellKey(int cx, int cy) { return (((long) cx) << 32) | (cy & 0xffffffffL); }
+    private static boolean isSolidEnabled(GameData.Inst s) {
+        GameData.Type t = s.type;
+        for (int b = 0; b < t.bk.length; b++) {
+            if (t.bk[b] == Engine.K_SOLID) {
+                double[] st = s.beh.get(t.behaviors.get(b));
+                if (st != null && st.length > 0 && st[0] == 0) return false;
+            }
+        }
+        return true;
+    }
+    private void ensureSolidGrid() {
+        if (!solidGridDirty) return;
+        solidGridDirty = false;
+        solidCells.clear();
+        solidTilemaps.clear();
+        for (int ti = 0, tn = e.solidTypes.size(); ti < tn; ti++) {
+            GameData.Type t = e.solidTypes.get(ti);
+            for (int k = 0, n = t.live.size(); k < n; k++) {
+                GameData.Inst s = t.live.get(k);
+                if (s.dead || !s.collisionsEnabled) continue;
+                if (t.plugin == GameData.P_TILEMAP) {
+                    if (s.tiles != null) solidTilemaps.add(s);
+                    continue;
+                }
+                double[] p = worldPoly(s);
+                double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
+                for (int q = 0; q < p.length; q += 2) {
+                    double px = p[q], py = p[q + 1];
+                    if (px < minx) minx = px; if (px > maxx) maxx = px;
+                    if (py < miny) miny = py; if (py > maxy) maxy = py;
+                }
+                SolidEntry ent = new SolidEntry(s, p, minx, miny, maxx, maxy);
+                int c0x = (int) Math.floor(minx / SOLID_CELL), c1x = (int) Math.floor(maxx / SOLID_CELL);
+                int c0y = (int) Math.floor(miny / SOLID_CELL), c1y = (int) Math.floor(maxy / SOLID_CELL);
+                for (int cy = c0y; cy <= c1y; cy++) {
+                    for (int cx = c0x; cx <= c1x; cx++) {
+                        long key = cellKey(cx, cy);
+                        List<SolidEntry> bucket = solidCells.get(key);
+                        if (bucket == null) { bucket = new ArrayList<SolidEntry>(4); solidCells.put(key, bucket); }
+                        bucket.add(ent);
+                    }
+                }
+            }
+        }
+    }
+    /** True when the instance overlaps an enabled Solid object (other than itself), accelerated by spatial hash grid. */
+    private boolean solidHit(GameData.Inst in) {
+        if (!in.collisionsEnabled) return false;
+        ensureSolidGrid();
+        double[] mine = worldPoly(in);
+        double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
+        for (int q = 0; q < mine.length; q += 2) {
+            double px = mine[q], py = mine[q + 1];
+            if (px < minx) minx = px; if (px > maxx) maxx = px;
+            if (py < miny) miny = py; if (py > maxy) maxy = py;
+        }
+        int stamp = ++solidStamp;
+        int c0x = (int) Math.floor(minx / SOLID_CELL), c1x = (int) Math.floor(maxx / SOLID_CELL);
+        int c0y = (int) Math.floor(miny / SOLID_CELL), c1y = (int) Math.floor(maxy / SOLID_CELL);
+        for (int cy = c0y; cy <= c1y; cy++) {
+            for (int cx = c0x; cx <= c1x; cx++) {
+                List<SolidEntry> bucket = solidCells.get(cellKey(cx, cy));
+                if (bucket == null) continue;
+                for (int k = 0, n = bucket.size(); k < n; k++) {
+                    SolidEntry ent = bucket.get(k);
+                    GameData.Inst s = ent.in;
+                    if (s == in || s.dead || !s.collisionsEnabled) continue;
+                    if (maxx <= ent.minX || ent.maxX <= minx || maxy <= ent.minY || ent.maxY <= miny) continue;
+                    Integer prev = solidSeen.put(s, stamp);
+                    if (prev != null && prev == stamp) continue;
+                    if (!isSolidEnabled(s)) continue;
+                    if (polyOverlap(mine, ent.poly)) return true;
+                }
+            }
+        }
+        for (int k = 0, n = solidTilemaps.size(); k < n; k++) {
+            GameData.Inst tm = solidTilemaps.get(k);
+            if (tm.dead || tm == in || !tm.collisionsEnabled) continue;
+            if (tilemapHit(in, tm, mine)) return true;
+        }
+        return false;
+    }
+    /** True if line segment (ax,ay)-(bx,by) intersects or passes inside polygon p. */
+    private static boolean segIntersectsPoly(double ax, double ay, double bx, double by, double[] p) {
+        double sminx = Math.min(ax, bx), smaxx = Math.max(ax, bx), sminy = Math.min(ay, by), smaxy = Math.max(ay, by);
+        double pminx = 1e18, pmaxx = -1e18, pminy = 1e18, pmaxy = -1e18;
+        for (int q = 0; q < p.length; q += 2) {
+            double x = p[q], y = p[q + 1];
+            if (x < pminx) pminx = x; if (x > pmaxx) pmaxx = x;
+            if (y < pminy) pminy = y; if (y > pmaxy) pmaxy = y;
+        }
+        if (smaxx < pminx || pmaxx < sminx || smaxy < pminy || pmaxy < sminy) return false;
+        int n = p.length / 2;
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            if (segHit(ax, ay, bx, by, p[i * 2], p[i * 2 + 1], p[j * 2], p[j * 2 + 1])) return true;
+        }
+        return inside(p, (ax + bx) * 0.5, (ay + by) * 0.5);
+    }
+    private boolean rayHitsTilemap(double ax, double ay, double bx, double by, GameData.Inst tm) {
+        if (tm.tiles == null || tm.tileW <= 0 || tm.tileH <= 0 || tm.w <= 0 || tm.h <= 0) return false;
+        double sminx = Math.min(ax, bx), smaxx = Math.max(ax, bx), sminy = Math.min(ay, by), smaxy = Math.max(ay, by);
+        if (smaxx < tm.x || sminx > tm.x + tm.w || smaxy < tm.y || sminy > tm.y + tm.h) return false;
+        double dist = Math.hypot(bx - ax, by - ay);
+        double step = Math.max(8.0, Math.min(tm.tileW, tm.tileH) * 0.45);
+        int steps = Math.max(1, (int) Math.ceil(dist / step));
+        int lastTx = -999999, lastTy = -999999;
+        for (int k = 0; k <= steps; k++) {
+            double u = (double) k / steps;
+            double px = ax + (bx - ax) * u, py = ay + (by - ay) * u;
+            if (px < tm.x || px > tm.x + tm.w || py < tm.y || py > tm.y + tm.h) continue;
+            int tx = (int) Math.floor((px - tm.x) / tm.tileW);
+            int ty = (int) Math.floor((py - tm.y) / tm.tileH);
+            if (tx == lastTx && ty == lastTy) continue;
+            lastTx = tx; lastTy = ty;
+            if (tx < 0 || ty < 0 || tx >= tm.mapW || ty >= tm.mapH) continue;
+            double[] tp = tilePoly(tm, tx, ty);
+            if (tp != null && segIntersectsPoly(ax, ay, bx, by, tp)) return true;
+        }
+        return false;
+    }
+    /** True when the line of sight ray from (x1,y1) to (x2,y2) is not blocked by any obstacle. */
+    private boolean hasClearRay(double x1, double y1, double x2, double y2, GameData.Inst self, GameData.Inst target,
+                                int obsMode, List<GameData.Type> customObs) {
+        double dx = x2 - x1, dy = y2 - y1;
+        double d2 = dx * dx + dy * dy;
+        if (d2 < 4.0) return true;
+        // For player item interaction (t184 -> ground item FAM_t918), trim the final 8px near the item so items sitting flush against indoor walls or dropped at player's feet aren't blocked by the wall behind them
+        if (self != null && self.type.index == 184 && target != null && target.type.families.contains(e.data.types.get(918))) {
+            double dist = Math.sqrt(d2);
+            if (dist <= 12.0) return true;
+            double keep = (dist - 8.0) / dist;
+            x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+        }
+        double sminx = Math.min(x1, x2), smaxx = Math.max(x1, x2), sminy = Math.min(y1, y2), smaxy = Math.max(y1, y2);
+        if (obsMode == 0) {
+            ensureSolidGrid();
+            int stamp = ++solidStamp;
+            int c0x = (int) Math.floor(sminx / SOLID_CELL), c1x = (int) Math.floor(smaxx / SOLID_CELL);
+            int c0y = (int) Math.floor(sminy / SOLID_CELL), c1y = (int) Math.floor(smaxy / SOLID_CELL);
+            for (int cy = c0y; cy <= c1y; cy++) {
+                for (int cx = c0x; cx <= c1x; cx++) {
+                    List<SolidEntry> bucket = solidCells.get(cellKey(cx, cy));
+                    if (bucket == null) continue;
+                    for (int k = 0, n = bucket.size(); k < n; k++) {
+                        SolidEntry ent = bucket.get(k);
+                        GameData.Inst s = ent.in;
+                        if (s == self || s == target || s.dead || !s.collisionsEnabled) continue;
+                        if (smaxx < ent.minX || ent.maxX < sminx || smaxy < ent.minY || ent.maxY < sminy) continue;
+                        Integer prev = solidSeen.put(s, stamp);
+                        if (prev != null && prev == stamp) continue;
+                        if (!isSolidEnabled(s)) continue;
+                        if (segIntersectsPoly(x1, y1, x2, y2, ent.poly)) return false;
+                    }
+                }
+            }
+            for (int k = 0, n = solidTilemaps.size(); k < n; k++) {
+                GameData.Inst tm = solidTilemaps.get(k);
+                if (tm.dead || tm == self || tm == target || !tm.collisionsEnabled) continue;
+                if (rayHitsTilemap(x1, y1, x2, y2, tm)) return false;
+            }
+            return true;
+        }
+        if (customObs == null || customObs.isEmpty()) return true;
+        for (int ti = 0; ti < customObs.size(); ti++) {
+            GameData.Type ot = customObs.get(ti);
+            for (int k = 0, n = ot.live.size(); k < n; k++) {
+                GameData.Inst s = ot.live.get(k);
+                if (s.dead || s == self || s == target || !s.collisionsEnabled) continue;
+                if (s.type.plugin == GameData.P_TILEMAP) {
+                    if (rayHitsTilemap(x1, y1, x2, y2, s)) return false;
+                    continue;
+                }
+                double rad = Math.abs(s.w) + Math.abs(s.h);
+                if (s.x + rad < sminx || s.x - rad > smaxx || s.y + rad < sminy || s.y - rad > smaxy) continue;
+                if (!isSolidEnabled(s)) continue;
+                if (segIntersectsPoly(x1, y1, x2, y2, worldPoly(s))) return false;
+            }
+        }
+        return true;
+    }
+    /** Construct 2 pushOutSolidNearest: pushes an overlapping instance out of solids to the nearest free pixel in 8 directions. */
+    private static final double[] PUSH_DX = { 0, 1, 0, -1, 0.70710678, 0.70710678, -0.70710678, -0.70710678 };
+    private static final double[] PUSH_DY = { -1, 0, 1, 0, -0.70710678, 0.70710678, 0.70710678, -0.70710678 };
+    private boolean pushOutSolidNearest(GameData.Inst in, int maxDist) {
+        if (e.solidTypes.isEmpty() || !solidHit(in)) return true;
+        double ox = in.x, oy = in.y;
+        for (int dist = 1; dist <= maxDist; dist++) {
+            for (int dir = 0; dir < 8; dir++) {
+                in.x = ox + PUSH_DX[dir] * dist;
+                in.y = oy + PUSH_DY[dir] * dist;
+                if (!solidHit(in)) return true;
+            }
+        }
+        in.x = ox; in.y = oy;
+        return false;
+    }
+
+    /** DragnDrop state: [axes (0 both, 1 horizontal, 2 vertical), enabled, dragging, offsetX, offsetY, touchId]. */
+    private double[] drag(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 6) {
+            int origLen = p.length;
+            p = Arrays.copyOf(p, 6);
+            if (origLen < 2) p[1] = 1;
+            p[5] = -1;
+            in.beh.put(name, p);
+        }
+        return p;
+    }
+    /** Returns the first DragnDrop behavior name on this type (family behaviors come first, matching c2runtime.js GetDragDropBehavior). */
+    private static String firstDragBeh(GameData.Type t) {
+        for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == Engine.K_DRAG) return t.behaviors.get(b);
+        return null;
+    }
+    void dragDown(int id, double x, double y) {
+        if (e.layout == null) return;
+        GameData.Inst topmost = null;
+        String topName = null;
+        int topLayerIdx = -1, topZIdx = -1;
+        for (GameData.Type t : e.dragTypes) {
+            String name = firstDragBeh(t);
+            if (name == null) continue;
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                double[] st = drag(in, name);
+                if (in.dead || st == null || st[1] == 0 || st[2] != 0) continue;
+                if (!e.hit(in, x, y)) continue;
+                int li = e.layout.layers.indexOf(in.layer);
+                int zi = in.layer == null ? -1 : in.layer.insts.indexOf(in);
+                if (topmost == null || li > topLayerIdx || (li == topLayerIdx && zi > topZIdx)) {
+                    topmost = in; topName = name; topLayerIdx = li; topZIdx = zi;
+                }
+            }
+        }
+        if (topmost != null) {
+            double[] st = drag(topmost, topName);
+            double[] p = e.screenToLayer(topmost.layer, x, y);
+            st[2] = 1; st[3] = topmost.x - p[0]; st[4] = topmost.y - p[1]; st[5] = id;
+            e.fire(topmost.type.index, "DragnDrop.cnds.OnDragStart", topmost);
+        }
+    }
+    private boolean isAnyDragging(GameData.Inst in) {
+        String name = firstDragBeh(in.type);
+        if (name == null) return false;
+        double[] st = in.beh.get(name);
+        return st != null && st.length > 2 && st[2] != 0;
+    }
+    void dragMove(int id, double x, double y) {
+        for (GameData.Type t : e.dragTypes) {
+            String name = firstDragBeh(t);
+            if (name == null) continue;
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                double[] st = drag(in, name);
+                if (in.dead || st == null || st[1] == 0 || st[2] != 1 || (int) st[5] != id) continue;
+                double[] p = e.screenToLayer(in.layer, x, y);
+                double nx = st[0] != 2 ? p[0] + st[3] : in.x;
+                double ny = st[0] != 1 ? p[1] + st[4] : in.y;
+                if ((Math.abs(nx - in.x) > 2 || Math.abs(ny - in.y) > 2) && in.type.families.contains(e.data.types.get(925))) {
+                    e.hideEmptyOrStaleSubMenu(true);
+                }
+                in.x = nx; in.y = ny;
+            }
+        }
+    }
+    void dragUp(int id) {
+        for (GameData.Type t : e.dragTypes) {
+            String name = firstDragBeh(t);
+            if (name == null) continue;
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                double[] st = drag(in, name);
+                if (in.dead || st == null || st[2] != 1 || (int) st[5] != id) continue;
+                st[2] = 2; // stays non-zero during OnDrop so !IsDragging() excludes self from drop-target overlap
+                try {
+                    e.fire(in.type.index, "DragnDrop.cnds.OnDrop", in);
+                } finally {
+                    st[2] = 0; st[5] = -1;
+                }
+            }
+        }
+    }
+
+    // ---- Flash behaviour: [0:ontime, 1:offtime, 2:stage(0=on,1=off), 3:stagetimeleft, 4:timeleft, 5:inited]
+    private double[] flashState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 6) { p = new double[6]; p[5] = 1; in.beh.put(name, p); }
+        return p;
+    }
+    private void flashTick(GameData.Inst in, String name, double dt) {
+        double[] st = flashState(in, name); if (st == null || st[4] <= 0 || dt == 0) return;
+        st[4] -= dt;
+        if (st[4] <= 0) {
+            st[4] = 0; in.visible = true;
+            e.fire(in.type.index, "Flash.cnds.OnFlashEnded", in);
+            return;
+        }
+        st[3] -= dt;
+        if (st[3] <= 0) {
+            if (st[2] == 0) { in.visible = false; st[2] = 1; st[3] += st[1]; }
+            else { in.visible = true; st[2] = 0; st[3] += st[0]; }
+        }
+    }
+
+    // ---- Rotate behaviour: [0:speedRad, 1:accelRad, 2:inited]
+    private double[] rotateState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 3) {
+            double[] q = new double[3];
+            q[0] = p.length > 0 ? Math.toRadians(p[0]) : 0;
+            q[1] = p.length > 1 ? Math.toRadians(p[1]) : 0;
+            q[2] = 1;
+            in.beh.put(name, q); p = q;
+        }
+        return p;
+    }
+    private void rotateTick(GameData.Inst in, String name, double dt) {
+        double[] st = rotateState(in, name); if (st == null || dt == 0) return;
+        if (st[1] != 0) st[0] += st[1] * dt;
+        if (st[0] != 0) in.angle = clampAngle(in.angle + st[0] * dt);
+    }
+
+    // ---- Sin behaviour: [0:active, 1:movement, 2:wave, 3:period, 4:mag, 5:i, 6:initVal, 7:initVal2, 8:ratio, 9:lastVal, 10:lastVal2, 11:inited]
+    private double[] sinState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 12) {
+            double[] q = new double[12];
+            double active = p.length > 0 && p[0] == 1 ? 1 : 0;
+            int mv = p.length > 1 ? (int) p[1] : 0;
+            int wave = p.length > 2 ? (int) p[2] : 0;
+            double period = (p.length > 3 ? p[3] : 4) + rng.nextDouble() * (p.length > 4 ? p[4] : 0);
+            double phase = 0;
+            if (period != 0) {
+                double po = p.length > 5 ? p[5] : 0, por = p.length > 6 ? p[6] : 0;
+                phase = (po / period) * Math.PI * 2.0 + ((rng.nextDouble() * por) / period) * Math.PI * 2.0;
+            }
+            double mag = (p.length > 7 ? p[7] : 50) + rng.nextDouble() * (p.length > 8 ? p[8] : 0);
+            if (mv == 5) mag = Math.toRadians(mag);
+            q[0] = active; q[1] = mv; q[2] = wave; q[3] = period; q[4] = mag; q[5] = phase; q[11] = 1;
+            sinInit(in, q);
+            in.beh.put(name, q); p = q;
+        }
+        return p;
+    }
+    private static void sinInit(GameData.Inst in, double[] q) {
+        int mv = (int) q[1];
+        switch (mv) {
+            case 0: q[6] = in.x; break;
+            case 1: q[6] = in.y; break;
+            case 2: q[6] = in.w; q[8] = in.w != 0 ? in.h / in.w : 1; break;
+            case 3: q[6] = in.w; break;
+            case 4: q[6] = in.h; break;
+            case 5: q[6] = in.angle; break;
+            case 6: q[6] = in.opacity; break;
+            case 7: q[6] = 0; break;
+            case 8: q[6] = in.x; q[7] = in.y; break;
+            default: q[6] = 0; break;
+        }
+        q[9] = q[6]; q[10] = q[7];
+    }
+    private static double sinWave(int wave, double x) {
+        double twoPi = Math.PI * 2.0, pi2 = Math.PI * 0.5, pi32 = Math.PI * 1.5;
+        x = ((x % twoPi) + twoPi) % twoPi;
+        switch (wave) {
+            case 0: return Math.sin(x);
+            case 1: return x <= pi2 ? x / pi2 : x <= pi32 ? 1.0 - (2.0 * (x - pi2) / Math.PI) : (x - pi32) / pi2 - 1.0;
+            case 2: return 2.0 * x / twoPi - 1.0;
+            case 3: return -2.0 * x / twoPi + 1.0;
+            case 4: return x < Math.PI ? -1.0 : 1.0;
+            default: return 0;
+        }
+    }
+    private static void sinApply(GameData.Inst in, double[] q) {
+        double wv = sinWave((int) q[2], q[5]);
+        switch ((int) q[1]) {
+            case 0: if (in.x != q[9]) q[6] += in.x - q[9]; in.x = q[6] + wv * q[4]; q[9] = in.x; break;
+            case 1: if (in.y != q[9]) q[6] += in.y - q[9]; in.y = q[6] + wv * q[4]; q[9] = in.y; break;
+            case 2: in.w = q[6] + wv * q[4]; in.h = in.w * q[8]; break;
+            case 3: in.w = q[6] + wv * q[4]; break;
+            case 4: in.h = q[6] + wv * q[4]; break;
+            case 5: if (in.angle != q[9]) q[6] = clampAngle(q[6] + (in.angle - q[9])); in.angle = clampAngle(q[6] + wv * q[4]); q[9] = in.angle; break;
+            case 6: in.opacity = Math.max(0, Math.min(1, q[6] + (wv * q[4]) / 100.0)); break;
+            case 8:
+                if (in.x != q[9]) q[6] += in.x - q[9];
+                if (in.y != q[10]) q[7] += in.y - q[10];
+                in.x = q[6] + Math.cos(in.angle) * wv * q[4];
+                in.y = q[7] + Math.sin(in.angle) * wv * q[4];
+                q[9] = in.x; q[10] = in.y; break;
+            default: break;
+        }
+    }
+    private void sinTick(GameData.Inst in, String name, double dt) {
+        double[] st = sinState(in, name); if (st == null || st[0] == 0 || dt == 0) return;
+        if (st[3] == 0) st[5] = 0;
+        else st[5] = (st[5] + (dt / st[3]) * Math.PI * 2.0) % (Math.PI * 2.0);
+        sinApply(in, st);
+    }
+
+    // ---- Anchor behaviour: [0:left, 1:top, 2:right, 3:bottom, 4:enabled, 5:xleft, 6:ytop, 7:xright, 8:ybottom, 9:rdiff, 10:bdiff, 11:inited]
+    private double[] anchorState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 12) {
+            double[] q = new double[12];
+            for (int k = 0; k < Math.min(5, p.length); k++) q[k] = p[k];
+            if (p.length < 5) q[4] = 1;
+            q[11] = 1;
+            anchorCapture(in, q);
+            in.beh.put(name, q); p = q;
+        }
+        return p;
+    }
+    private void anchorCapture(GameData.Inst in, double[] q) {
+        double bl = in.x - in.hx * in.w, bt = in.y - in.hy * in.h, br = bl + in.w, bb = bt + in.h;
+        q[5] = bl; q[6] = bt;
+        q[7] = e.data.designW - bl; q[8] = e.data.designH - bt;
+        q[9] = e.data.designW - br; q[10] = e.data.designH - bb;
+    }
+    private void anchorTick(GameData.Inst in, String name) {
+        double[] st = anchorState(in, name);
+        if (st == null || st[4] == 0 || in.layer == null) return;
+        double[] tl = e.screenToLayer(in.layer, 0, 0), br = e.screenToLayer(in.layer, e.viewW, e.viewH);
+        double vl = tl[0], vt = tl[1], vr = br[0], vb = br[1];
+        if ((int) st[0] == 0) { double bl = in.x - in.hx * in.w; double dx = (vl + st[5]) - bl; if (dx != 0) in.x += dx; }
+        else if ((int) st[0] == 1) { double bl = in.x - in.hx * in.w; double dx = (vr - st[7]) - bl; if (dx != 0) in.x += dx; }
+        if ((int) st[1] == 0) { double bt = in.y - in.hy * in.h; double dy = (vt + st[6]) - bt; if (dy != 0) in.y += dy; }
+        else if ((int) st[1] == 1) { double bt = in.y - in.hy * in.h; double dy = (vb - st[8]) - bt; if (dy != 0) in.y += dy; }
+        if ((int) st[2] == 1) { double right = in.x - in.hx * in.w + in.w; double dw = (vr - st[9]) - right; if (dw != 0) in.w = Math.max(0, in.w + dw); }
+        if ((int) st[3] == 1) { double bot = in.y - in.hy * in.h + in.h; double dh = (vb - st[10]) - bot; if (dh != 0) in.h = Math.max(0, in.h + dh); }
+    }
+
+    /** Fade (exact port of the original): [activeAtStart, fadeIn, wait, fadeOut, destroy, stage, stageTime, maxOpacity, maxOpacitySet]; stage 0 in, 1 wait, 2 out, 3 done. */
+    private double[] fadeState(GameData.Inst in, String name) {
+        if (in == null || name == null) return null;
+        double[] p = in.beh.get(name); if (p == null) return null;
+        if (p.length < 9) {
+            p = Arrays.copyOf(p, 9); in.beh.put(name, p);
+            double baseOp = in.opacity != 0 ? in.opacity : 1.0;
+            if (in.type.index == 266) baseOp *= 0.55;
+            p[7] = baseOp; p[8] = 0; p[6] = 0;
+            boolean active = p[0] == 1; p[5] = active ? 0 : 3;
+            if (active) { if (p[1] == 0) { p[5] = 1; if (p[2] == 0) p[5] = 2; } else in.opacity = 0; }
+        }
+        return p;
+    }
+    private void fadeStart(GameData.Inst in, double[] f) {
+        f[5] = 0; f[6] = 0;
+        if (f[1] == 0) { f[5] = 1; if (f[2] == 0) f[5] = 2; } else in.opacity = 0;
+    }
+    private void fadeTick(GameData.Inst in, double[] f, double dt) {
+        f[6] += dt;
+        if (f[5] == 0) {
+            in.opacity = (f[6] / f[1]) * f[7];
+            if (in.opacity >= f[7]) { in.opacity = f[7]; f[5] = 1; f[6] = 0; e.fire(in.type.index, "Fade.cnds.OnFadeInEnd", in); }
+        }
+        if (f[5] == 1 && f[6] >= f[2]) { f[5] = 2; f[6] = 0; e.fire(in.type.index, "Fade.cnds.OnWaitEnd", in); }
+        if (f[5] == 2 && f[3] != 0) {
+            in.opacity = f[7] - (f[6] / f[3]) * f[7];
+            if (in.opacity < 0) { in.opacity = 0; f[5] = 3; f[6] = 0; e.fire(in.type.index, "Fade.cnds.OnFadeOutEnd", in); if (f[4] == 1) e.destroy(in); }
+        }
+    }
+
+    private void initBehaviors(GameData.Inst i) {
+        for (int b = 0; b < i.type.bk.length; b++) {
+            int kind = i.type.bk[b];
+            String bn = i.type.behaviors.get(b);
+            if (kind == Engine.K_FADE) fadeState(i, bn);
+            else if (kind == Engine.K_SIN) sinState(i, bn);
+            else if (kind == Engine.K_ANCHOR) anchorState(i, bn);
+            else if (kind == Engine.K_ROTATE) rotateState(i, bn);
+        }
+    }
+    void initLayoutInstances() {
+        if (e.layout == null) return;
+        for (GameData.Layer ly : e.layout.layers)
+            for (GameData.Inst i : ly.insts) initBehaviors(i);
+    }
+    public void initCreated(GameData.Inst i) {
+        // behaviours that change the look must be initialised now, otherwise the new object is drawn once at full opacity before its fade-in starts (flicker)
+        initBehaviors(i);
+    }
+    public void fireCreated(GameData.Inst i) {
+        e.fire(i.type.index, "Sprite.cnds.OnCreated", i);
+    }
+    public void onCreated(GameData.Inst i) {
+        initCreated(i);
+        fireCreated(i);
+    }
+
+    /** Plays sprite animations: frame durations are relative, speed is in frames per second (like the original). */
+    private void animate(double dt) {
+        for (GameData.Type t : e.animTypes) {
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                if (in.dead || in.animStopped) continue;
+                if ((in.anim == null || !t.anims.containsKey(in.anim)) && !t.anims.isEmpty()) {
+                    in.anim = t.anims.keySet().iterator().next();
+                }
+                if (in.anim == null) continue;
+                if (in.acache != in.anim) { in.acache = in.anim; in.afr = t.anims.get(in.anim); in.aap = t.animProps.get(in.anim); }
+                List<GameData.Frame> fr = in.afr; double[] ap = in.aap;
+                if (fr == null || fr.size() < 2 || ap == null) continue;
+                double speed = in.animSpeed >= 0 ? in.animSpeed : ap[0]; if (speed <= 0) continue;
+                in.animAcc += dt * speed;
+                int guard = 0;
+                int startFrame = in.frame;
+                GameData.Frame startF = fr.get(Math.max(0, Math.min(startFrame, fr.size() - 1)));
+                while (guard++ < 8) {
+                    GameData.Frame f = fr.get(Math.max(0, Math.min(in.frame, fr.size() - 1))); double d = f.dur <= 0 ? 1 : f.dur;
+                    if (in.animAcc < d) break;
+                    in.animAcc -= d; in.frame++;
+                    if (in.frame >= fr.size()) {
+                        if (ap[1] != 0) in.frame = (int) Math.max(0, Math.min(fr.size() - 1, ap[2]));
+                        else { in.frame = fr.size() - 1; in.animStopped = true; e.fire(t.index, "Sprite.cnds.OnAnimFinished", in, in.anim); break; }
+                    }
+                }
+                if (in.frame != startFrame) applyFrameChange(in, startF, fr.get(Math.max(0, Math.min(in.frame, fr.size() - 1))));
+            }
+        }
+    }
+
+    public void updateBehaviors(double dt) {
+        markSolidGridDirty();
+        audioTick();
+        timerTick(dt);
+        animate(dt);
+        updateBehaviors0(dt);
+        updatePins();
+    }
+    private void updateBehaviors0(double dt) {
+        for (GameData.Type t : e.tickTypes) {
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                if (in.dead) continue;
+                for (int b = 0; b < t.bk.length; b++) {
+                    int kind = t.bk[b];
+                    if (kind == Engine.K_NONE || kind == Engine.K_PIN || kind == Engine.K_SCROLLTO || kind == Engine.K_DRAG || kind == Engine.K_SOLID || kind == Engine.K_TIMER) continue;
+                    if (kind == Engine.K_TURRET) { turretTick(in, t.behaviors.get(b), dt); continue; }
+                    if (kind == Engine.K_CAR) { carTick(in, t.behaviors.get(b), dt); continue; }
+                    if (kind == Engine.K_FLASH) { flashTick(in, t.behaviors.get(b), dt); continue; }
+                    if (kind == Engine.K_ROTATE) { rotateTick(in, t.behaviors.get(b), dt); continue; }
+                    if (kind == Engine.K_SIN) { sinTick(in, t.behaviors.get(b), dt); continue; }
+                    if (kind == Engine.K_ANCHOR) { anchorTick(in, t.behaviors.get(b)); continue; }
+                    if (kind == Engine.K_BOUND) {                              // BoundToLayout: the object stays inside the layout
+                        double l0 = in.x - in.hx * in.w, t0 = in.y - in.hy * in.h;
+                        if (l0 < 0) in.x -= l0; else if (l0 + in.w > e.layout.w) in.x -= l0 + in.w - e.layout.w;
+                        if (t0 < 0) in.y -= t0; else if (t0 + in.h > e.layout.h) in.y -= t0 + in.h - e.layout.h;
+                        continue;
+                    }
+                    if (kind == Engine.K_DESTROYOUT) {                       // destroyed once it is completely outside the layout
+                        double l0 = in.x - in.hx * in.w, t0 = in.y - in.hy * in.h, r0 = l0 + in.w, b0 = t0 + in.h;
+                        if (in.layer != null && (r0 < 0 || b0 < 0 || l0 > e.layout.w || t0 > e.layout.h)) e.destroy(in);
+                        continue;
+                    }
+                    String name = t.behaviors.get(b);
+                    double[] st = in.beh.get(name); if (st == null) continue;
+                    if (kind == Engine.K_BULLET) {
+                        bulletTick(in, name, dt);
+                    } else if (kind == Engine.K_EIGHTDIR) {
+                        double[] m = eightDir(in, name);
+                        if (m[6] != 0) {
+                            double ax = m[12] - m[11], ay = m[14] - m[13];
+                            if (ax != 0 || ay != 0) { double len = Math.hypot(ax, ay); m[7] += ax / len * m[1] * dt; m[8] += ay / len * m[1] * dt; }
+                            else if (m[9] == 0) { double sp = Math.hypot(m[7], m[8]); if (sp > 0) { double ns = Math.max(0, sp - m[2] * dt); m[7] *= ns / sp; m[8] *= ns / sp; } }
+                            double sp = Math.hypot(m[7], m[8]); if (sp > m[0] && sp > 0) { m[7] *= m[0] / sp; m[8] *= m[0] / sp; }
+                            boolean hasSolids = !e.solidTypes.isEmpty();
+                            if (hasSolids && solidHit(in)) pushOutSolidNearest(in, 24);  // free asymmetric pivot after SetAngle next to walls/cars
+                            double dx = m[7] * dt, dy = m[8] * dt;
+                            int steps = Math.max(1, Math.min(12, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 2.0)));
+                            double sdx = dx / steps, sdy = dy / steps;
+                            for (int stp = 0; stp < steps; stp++) {
+                                if (sdx != 0) {
+                                    double ox = in.x;
+                                    in.x = ox + sdx;
+                                    if (hasSolids && solidHit(in)) {
+                                        double lo = 0, hi = sdx;
+                                        for (int q = 0; q < 4; q++) {
+                                            double mid = (lo + hi) * 0.5;
+                                            in.x = ox + mid;
+                                            if (solidHit(in)) hi = mid; else lo = mid;
+                                        }
+                                        in.x = ox + lo;
+                                        m[7] = 0; sdx = 0;
+                                    }
+                                }
+                                if (sdy != 0) {
+                                    double oy = in.y;
+                                    in.y = oy + sdy;
+                                    if (hasSolids && solidHit(in)) {
+                                        double lo = 0, hi = sdy;
+                                        for (int q = 0; q < 4; q++) {
+                                            double mid = (lo + hi) * 0.5;
+                                            in.y = oy + mid;
+                                            if (solidHit(in)) hi = mid; else lo = mid;
+                                        }
+                                        in.y = oy + lo;
+                                        m[8] = 0; sdy = 0;
+                                    }
+                                }
+                                if (sdx == 0 && sdy == 0) break;
+                            }
+                        }
+                        m[9] = 0; m[11] = m[12] = m[13] = m[14] = 0;
+                    } else if (kind == Engine.K_FADE) {
+                        double[] f = fadeState(in, name); if (f != null) fadeTick(in, f, dt);
+                    }
+                }
+            }
+        }
+    }
+    /** Pinned objects follow the object they were pinned to (runs after all movement, twice for pin chains). */
+    void updatePins() {
+        for (int pass = 0; pass < 3; pass++)
+            for (GameData.Type t : e.pinTypes) for (int b = 0; b < t.bk.length; b++) {
+                if (t.bk[b] != Engine.K_PIN) continue;
+                String name = t.behaviors.get(b);
+                for (int k = 0; k < t.live.size(); k++) {
+                    GameData.Inst in = t.live.get(k);
+                    double[] st = in.beh.get(name);
+                    if (in.dead || st == null || st.length < 5 || isAnyDragging(in)) continue;
+                    GameData.Inst o = e.byUid((int) st[0]);
+                    if (o == null) { in.beh.put(name, new double[0]); continue; }       // pinned-to object was destroyed
+                    double mode = st[1];
+                    if (mode == 0 || mode == 3) { double c = Math.cos(o.angle), sn = Math.sin(o.angle); in.x = o.x + st[2] * c - st[3] * sn; in.y = o.y + st[2] * sn + st[3] * c; }
+                    else if (mode == 1) { in.x = o.x + st[2]; in.y = o.y + st[3]; }
+                    if (mode == 0 || mode == 2 || mode == 3) in.angle = o.angle + st[4];
+                }
+            }
+    }
+    private final Map<String, String> kinds = new HashMap<String, String>();
+    private String kindOf(GameData.Type t, int b) {
+        String key = t.index + ":" + b; String k = kinds.get(key);
+        if (k == null) { k = e.fn[Integer.parseInt(t.behaviorKinds.get(b))]; k = k.replaceFirst("^(\\w+).*", "$1"); kinds.put(key, k); }
+        return k;
+    }
+}

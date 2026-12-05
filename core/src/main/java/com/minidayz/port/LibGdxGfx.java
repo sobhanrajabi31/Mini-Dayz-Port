@@ -1,0 +1,275 @@
+package com.minidayz.port;
+
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.OrthographicCamera;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * LibGDX OpenGL ES backend implementing Gfx:
+ * - Nearest-neighbour filtering for crisp pixel art
+ * - Y-down camera matching Construct 2 / Android Canvas coordinates
+ * - Full support for mirrored/rotated sprites, 8-way tile flips, GLES2-safe tiled backgrounds
+ * - GPU-cached rasterized text via PlatformBridge for exact Unicode & font metrics
+ */
+public final class LibGdxGfx implements Gfx {
+    private static final int MAX_TEXT_CACHE = 512;
+
+    private final PlatformBridge bridge;
+    private final SpriteBatch batch;
+    private final OrthographicCamera camera = new OrthographicCamera();
+    private final Map<String, Texture> textures = new HashMap<String, Texture>();
+    private final ArrayDeque<double[]> layerStack = new ArrayDeque<double[]>();
+
+    private boolean batchOpen;
+    private double scrW = 1, scrH = 1, unit = 1;
+    private double viewL, viewT, viewR, viewB;
+    private double curCx, curCy, curScale = 1;
+    public int culled;
+
+    // Current text state
+    private String fontFace = "sans-serif";
+    private double fontSizePx = 16;
+    private boolean fontBold, fontItalic;
+    private int fontArgb = 0xFFFFFFFF;
+
+    private static final class TextTex {
+        final Texture tex;
+        final float baselineOffset;
+        final float scale;
+        final float padX;
+        TextTex(Texture tex, float baselineOffset, float scale, float padX) {
+            this.tex = tex;
+            this.baselineOffset = baselineOffset;
+            this.scale = scale;
+            this.padX = padX;
+        }
+    }
+
+    private final LinkedHashMap<String, TextTex> textCache = new LinkedHashMap<String, TextTex>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, TextTex> eldest) {
+            if (size() > MAX_TEXT_CACHE) {
+                TextTex tt = eldest.getValue();
+                if (tt != null && tt.tex != null) tt.tex.dispose();
+                return true;
+            }
+            return false;
+        }
+    };
+
+    public LibGdxGfx(PlatformBridge bridge) {
+        this.bridge = bridge;
+        this.batch = new SpriteBatch(4096);
+    }
+
+    private Texture texture(String file) {
+        Texture t = textures.get(file);
+        if (t == null && !textures.containsKey(file)) {
+            try {
+                FileHandle fh = Gdx.files.internal(file);
+                if (fh.exists()) {
+                    t = new Texture(fh, false);
+                    t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                }
+            } catch (Exception ex) {
+                Gdx.app.error("MiniDayZ", "Texture load failed: " + file, ex);
+                t = null;
+            }
+            textures.put(file, t);
+        }
+        return t;
+    }
+
+    @Override public int imageWidth(String file) {
+        Texture t = texture(file);
+        return t == null ? 0 : t.getWidth();
+    }
+
+    @Override public int imageHeight(String file) {
+        Texture t = texture(file);
+        return t == null ? 0 : t.getHeight();
+    }
+
+    @Override public void beginFrame(double screenWpx, double screenHpx, double u) {
+        scrW = Math.max(1.0, screenWpx);
+        scrH = Math.max(1.0, screenHpx);
+        unit = Math.max(0.1, u);
+        culled = 0;
+        layerStack.clear();
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+    }
+
+    private void applyLayer(double cx, double cy, double scale) {
+        curCx = cx; curCy = cy; curScale = scale;
+        double k = unit * scale;
+        if (k <= 1e-6) k = 1e-6;
+        double vw = scrW / k, vh = scrH / k;
+        camera.setToOrtho(true, (float) vw, (float) vh);
+        camera.position.set((float) cx, (float) cy, 0f);
+        camera.update();
+        viewL = cx - vw * 0.5;
+        viewR = cx + vw * 0.5;
+        viewT = cy - vh * 0.5;
+        viewB = cy + vh * 0.5;
+        batch.setProjectionMatrix(camera.combined);
+    }
+
+    @Override public void pushLayer(double cx, double cy, double scale) {
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        layerStack.push(new double[]{curCx, curCy, curScale, viewL, viewT, viewR, viewB});
+        applyLayer(cx, cy, scale);
+        batch.begin();
+        batchOpen = true;
+    }
+
+    @Override public void popLayer() {
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        if (!layerStack.isEmpty()) {
+            double[] p = layerStack.pop();
+            if (!layerStack.isEmpty()) {
+                applyLayer(p[0], p[1], p[2]);
+                batch.begin();
+                batchOpen = true;
+            } else {
+                viewL = p[3]; viewT = p[4]; viewR = p[5]; viewB = p[6];
+            }
+        }
+    }
+
+    @Override public void sprite(String file, int sx, int sy, int sw, int sh, double x, double y,
+                                 double w, double h, double hx, double hy, double angle, double alpha) {
+        double r = Math.abs(w) + Math.abs(h);
+        if (x + r < viewL || x - r > viewR || y + r < viewT || y - r > viewB) { culled++; return; }
+        Texture t = texture(file);
+        if (t == null) return;
+        if (sw == 0 || sh == 0) { sw = t.getWidth(); sh = t.getHeight(); }
+        float a = (float) Math.max(0.0, Math.min(1.0, alpha));
+        if (a <= 0.001f) return;
+
+        float aw = (float) Math.abs(w);
+        float ah = (float) Math.abs(h);
+        boolean flipX = w < 0;
+        boolean flipY = h >= 0; // Y-down camera requires flipY=true for normal upright textures
+        float drawX = (float) (w >= 0 ? x - hx * aw : x - (1.0 - hx) * aw);
+        float drawY = (float) (h >= 0 ? y - hy * ah : y - (1.0 - hy) * ah);
+        float originX = (float) (x - drawX);
+        float originY = (float) (y - drawY);
+        float rotDeg = (float) Math.toDegrees(angle);
+
+        batch.setColor(1f, 1f, 1f, a);
+        batch.draw(t, drawX, drawY, originX, originY, aw, ah, 1f, 1f, rotDeg, sx, sy, sw, sh, flipX, flipY);
+    }
+
+    @Override public void tile(String file, int sx, int sy, int sw, int sh, double x, double y, double w, double h, int flags) {
+        if (x + w < viewL || x > viewR || y + h < viewT || y > viewB) { culled++; return; }
+        Texture t = texture(file);
+        if (t == null) return;
+        batch.setColor(1f, 1f, 1f, 1f);
+        if (flags == 0) {
+            batch.draw(t, (float) x, (float) y, (float) w, (float) h, sx, sy, sw, sh, false, true);
+            return;
+        }
+        boolean d = (flags & TILE_D) != 0;
+        boolean hFlip = (flags & TILE_H) != 0;
+        boolean vFlip = (flags & TILE_V) != 0;
+        float rotDeg = d ? 90f : 0f;
+        boolean flipX = hFlip;
+        boolean flipY = (d == vFlip);
+        batch.draw(t, (float) x, (float) y, (float) (w * 0.5), (float) (h * 0.5),
+                (float) w, (float) h, 1f, 1f, rotDeg, sx, sy, sw, sh, flipX, flipY);
+    }
+
+    @Override public void tiled(String file, double x, double y, double w, double h, double alpha) {
+        Texture t = texture(file);
+        if (t == null) return;
+        int tw = t.getWidth(), th = t.getHeight();
+        if (tw <= 0 || th <= 0 || w <= 0 || h <= 0) return;
+        float a = (float) Math.max(0.0, Math.min(1.0, alpha));
+        if (a <= 0.001f) return;
+
+        double rx0 = Math.max(x, viewL), ry0 = Math.max(y, viewT);
+        double rx1 = Math.min(x + w, viewR), ry1 = Math.min(y + h, viewB);
+        if (rx1 <= rx0 || ry1 <= ry0) { culled++; return; }
+
+        int col0 = (int) Math.floor((rx0 - x) / tw);
+        int col1 = (int) Math.floor((rx1 - x - 1e-6) / tw);
+        int row0 = (int) Math.floor((ry0 - y) / th);
+        int row1 = (int) Math.floor((ry1 - y - 1e-6) / th);
+
+        batch.setColor(1f, 1f, 1f, a);
+        for (int row = row0; row <= row1; row++) {
+            double ty = y + row * (double) th;
+            double drawH = Math.min(th, (y + h) - ty);
+            if (drawH <= 0) continue;
+            int srcH = Math.max(1, Math.min(th, (int) Math.round(drawH)));
+            for (int col = col0; col <= col1; col++) {
+                double tx = x + col * (double) tw;
+                double drawW = Math.min(tw, (x + w) - tx);
+                if (drawW <= 0) continue;
+                int srcW = Math.max(1, Math.min(tw, (int) Math.round(drawW)));
+                batch.draw(t, (float) tx, (float) ty, (float) drawW, (float) drawH, 0, 0, srcW, srcH, false, true);
+            }
+        }
+    }
+
+    @Override public void setFont(String face, double sizePx, boolean bold, boolean italic, int argb) {
+        this.fontFace = face == null ? "sans-serif" : face;
+        this.fontSizePx = sizePx > 0 ? sizePx : 12;
+        this.fontBold = bold;
+        this.fontItalic = italic;
+        this.fontArgb = argb;
+    }
+
+    @Override public double measure(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        return bridge.measureText(s, fontFace, fontSizePx, fontBold, fontItalic);
+    }
+
+    @Override public void drawText(String s, double x, double baselineY, double alpha) {
+        if (s == null || s.isEmpty()) return;
+        float baseA = ((fontArgb >>> 24) & 0xFF) / 255f;
+        float finalA = (float) Math.max(0.0, Math.min(1.0, alpha * baseA));
+        if (finalA <= 0.001f) return;
+
+        int sizeKey = (int) Math.round(fontSizePx * 4.0);
+        String key = fontFace + "|" + sizeKey + "|" + (fontBold ? 1 : 0) + (fontItalic ? 1 : 0) + "|" + s;
+        TextTex tt = textCache.get(key);
+        if (tt == null) {
+            float[] m = new float[3];
+            Pixmap pm = bridge.rasterizeText(s, fontFace, fontSizePx, fontBold, fontItalic, m);
+            if (pm == null) return;
+            Texture tex = new Texture(pm, false);
+            tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+            pm.dispose();
+            tt = new TextTex(tex, m[0], m[1] > 0 ? m[1] : 1f, m[2]);
+            textCache.put(key, tt);
+        }
+
+        float r = ((fontArgb >> 16) & 0xFF) / 255f;
+        float g = ((fontArgb >> 8) & 0xFF) / 255f;
+        float b = (fontArgb & 0xFF) / 255f;
+        batch.setColor(r, g, b, finalA);
+        float w = tt.tex.getWidth() / tt.scale;
+        float h = tt.tex.getHeight() / tt.scale;
+        batch.draw(tt.tex, (float) (x - tt.padX), (float) (baselineY - tt.baselineOffset), w, h,
+                0, 0, tt.tex.getWidth(), tt.tex.getHeight(), false, true);
+    }
+
+    public void dispose() {
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        batch.dispose();
+        for (Texture t : textures.values()) { if (t != null) t.dispose(); }
+        textures.clear();
+        for (TextTex tt : textCache.values()) { if (tt != null && tt.tex != null) tt.tex.dispose(); }
+        textCache.clear();
+    }
+}

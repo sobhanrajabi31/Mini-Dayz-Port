@@ -1,0 +1,119 @@
+# Mini DAYZ — Native Android Java Port (LibGDX)
+
+A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
+
+> **Current Release:** `Port v1.1.5` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+
+---
+
+## Overview
+
+The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 web app running inside a WebView container, which suffers from compatibility breaks and performance issues on modern Android devices. This project replaces the JavaScript/WebView layer with a lightweight, purpose-built Java runtime engine powered by **LibGDX** and **OpenGL ES**, while loading the original game data, event sheets, sprites, tilemaps, audio, and localizations natively.
+
+### Key Highlights
+
+- **Native Performance:** Built on LibGDX (`1.12.1`) with hardware-accelerated OpenGL ES rendering and a 160px spatial hash grid broadphase for collisions and raycasting.
+- **Full Event-Sheet Runtime:** Executes the original Construct 2 event model (`EventModel`, `Engine`, `Lib`) natively in Java — including families, containers, SOL snapshotting, nested function call stacks, timers, waits, arrays, dictionaries, and XML localization.
+- **Complete Gameplay Parity (`1.x` Series):**
+  - Procedural island generation with clean tilemap clipping, coastal wilderness buffers, roads, towns, military bases, and underground bunkers.
+  - Full inventory drag-and-drop, item durability, crafting, clothing/equipment rendering, campfires, vehicles, weather, and day/night cycles.
+  - True Line of Sight (`LOS`) raycasting against building walls and obstacles, exact quadratic `Turret` targeting, and sub-stepped `Bullet` solid bouncing for zombies, bandits, and wildlife.
+  - Responsive mobile controls supporting both a **floating virtual joystick** and **Movement by Tap**, plus readable scaled interaction menus.
+- **100% Offline & Privacy-Friendly:** Telemetry, ad SDKs, and external social links are cleanly stripped via `OfflinePolicy` and main menu cleanup.
+- **Binary Save/Load System:** Fast GZIP-compressed local state persistence (`v3` format, backward-compatible with `v1`/`v2` saves) including `LOS` obstacles and `Turret` target lists.
+- **Multi-Language Support:** Supports all 8 original localizations (`EN`, `RU`, `DE`, `ES`, `FR`, `IT`, `CZ`, `PT`).
+
+---
+
+## Versioning Policy
+
+This repository uses semantic-style versioning tailored to the port roadmap:
+
+- **`1.0.x`** — Core native runtime foundation, rendering, map generation, controls, and inventory parity.
+- **`1.1.x`** *(Current)* — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
+- **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
+- **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
+
+The active version (`Port v1.1.5`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Project Structure
+
+```text
+.
+├── .github/workflows/
+│   └── build-apk.yml                # Automated signed Release APK CI (JDK 17, Gradle 8.5, Node 24)
+├── core/
+│   └── src/main/java/com/minidayz/port/
+│       ├── Engine.java              # Event-sheet VM, SOL/container manager, save/load, tick loop
+│       ├── Lib.java                 # Construct 2 plugins, behaviors (LOS, Turret, Bullet, EightDir, Car, Pin, DragDrop)
+│       ├── EventModel.java          # Parsed event sheets, conditions, actions, expressions
+│       ├── GameData.java            # Asset/layout/type/family/container model loader from data.js
+│       ├── LayoutRenderer.java      # Multi-layer parallax & zoom renderer (Sprites, clipped Tilemaps, NinePatch, Text)
+│       ├── LibGdxGfx.java           # LibGDX OpenGL ES drawing backend
+│       ├── LibGdxAudio.java         # Positional & tagged audio backend
+│       ├── MiniDayZGame.java        # LibGDX ApplicationAdapter & touch/input bridge
+│       ├── Tilemap.java             # Tilemap RLE decoding, flags, and collision polygons
+│       ├── TextLayout.java          # Word-wrapping & font rasterization layout
+│       ├── OfflinePolicy.java       # Offline redirect & external SDK neutralization
+│       └── Values.java / Json.java  # Dynamic C2 value coercion & fast JSON parser
+├── android/
+│   ├── AndroidManifest.xml          # Android configuration (minSdk 21, targetSdk 34)
+│   ├── build.gradle                 # Android build & native ABI packaging (armeabi-v7a, arm64-v8a, x86, x86_64)
+│   ├── assets/                      # Game data (data.js, refs.txt, XML localizations, sprites, audio)
+│   └── src/main/java/com/minidayz/port/
+│       ├── AndroidLauncher.java     # Android entry point
+│       ├── AndroidAudio.java        # Android audio implementation
+│       └── AndroidTextRasterizer.java
+├── CHANGELOG.md                     # Detailed version history
+└── README.md
+```
+
+---
+
+## Building from Source
+
+### Prerequisites
+- **JDK 17** (Temurin / OpenJDK)
+- **Android SDK** (Platform 34 & Build-Tools)
+- **Gradle 8.5** (or Android Studio)
+
+### Local Build
+```bash
+git clone https://github.com/sobhanrajabi31/Mini-Dayz-Port.git
+cd Mini-Dayz-Port
+gradle :android:assembleRelease --no-daemon
+```
+The signed APK will be generated at:
+```text
+android/build/outputs/apk/release/android-release.apk
+```
+
+### Automated Build & Releases (GitHub Actions)
+Every push to `main` / `master` (or `hotfix/**`, or manual `workflow_dispatch`) automatically builds a signed Release APK via `.github/workflows/build-apk.yml`, dynamically reads `versionName` from `android/build.gradle`, publishes a Git tag + **GitHub Release** (`v<version>`) with the APK attached directly inside the release (plus changelog notes), and uploads a workflow artifact backup.
+
+---
+
+## Roadmap
+
+- [x] Core native Construct 2 runtime & LibGDX renderer (`1.0.x`)
+- [x] Full inventory drag-and-drop, world generation, controls & visual depth sorting (`1.0.x`)
+- [x] Real `LOS` obstacle raycasting, `Turret` AI, `Bullet` solid physics & spatial grid broadphase (`1.1.x`)
+- [x] Combat hitboxes, container sync, campfire/corpse animations & menu cleanup (`1.1.x`)
+- [ ] **Stage 1 (`1.2.0`):** Complete Audio Parity — `Audio.Play` / `Audio.PlayAtObject` (menu music, campfire guitar, car doors/engines, bunker doors, radio, refuel/repair), `SetMuted` fix & stereo directional panning
+- [ ] **Stage 2 (`1.2.1`):** HUD SpriteFont2 & Language Selector — Temperature (`gui_heat_text`) & Radiation (`gui_radiation_text`) renderers + interactive 8-language dropdown (`List`) in Settings + `ZMoveToObject`
+- [ ] **Stage 3 (`1.2.2`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
+- [ ] **Stage 4 (`1.2.3`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
+- [ ] **Stage 5 (`1.2.4`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
+- [ ] **Stage 6 (`1.2.5`):** Stability, Save/Load v4 & Performance Polish — Full particle/effect state persistence, TextBox/input cleanup, battery/frame-pacing tuning & final 100% vanilla parity verification
+- [ ] **Stage 7+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1
+
+---
+
+## Credits & Legal Notice
+
+- **Mini DAYZ** is an original game created and owned by **Bohemia Interactive**. All original game assets, sprites, sounds, and data belong to their respective copyright holders.
+- This project is an **unofficial, non-commercial technical port** created for preservation, learning, and modern Android compatibility.
+
+---

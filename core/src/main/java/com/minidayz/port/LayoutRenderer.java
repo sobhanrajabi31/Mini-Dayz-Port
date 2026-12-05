@@ -1,0 +1,112 @@
+package com.minidayz.port;
+
+/** Draws one layout: Sprite, Tilemap, TiledBg, NinePatch and Text (particles / text boxes: later phases). */
+public final class LayoutRenderer {
+    public int drawn, skippedInvisible, unsupported;
+    public final int[] unsupportedByPlugin = new int[32];
+    /**
+     * @param scrollX,scrollY world point at the centre of the screen (the layout "scroll")
+     * @param layoutScale     layout zoom (1 = normal); each layer applies its own zoom rate to it
+     */
+    public void draw(GameData d, GameData.Layout layout, Gfx g, double scrollX, double scrollY,
+                     double screenWpx, double screenHpx, double unit, double layoutScale) {
+        drawn = skippedInvisible = unsupported = 0;
+        java.util.Arrays.fill(unsupportedByPlugin, 0);
+        g.beginFrame(screenWpx, screenHpx, unit);
+        double ox = d.designW / 2.0, oy = d.designH / 2.0;      // Construct 2 parallax origin
+        for (GameData.Layer ly : layout.layers) {
+            if (!ly.visible) continue;
+            double cx = (scrollX - ox) * ly.parallaxX + ox;      // layer centre in layer coordinates
+            double cy = (scrollY - oy) * ly.parallaxY + oy;
+            double s = ((layoutScale - 1) * ly.zoomRate + 1) * (ly.scale > 0 ? ly.scale : 1);      // layers with zoom rate 0 (UI) ignore the zoom; layer scale = SetLayerScale
+            g.pushLayer(cx, cy, s);
+            double hw = screenWpx / unit / s / 2, hh = screenHpx / unit / s / 2;
+            for (GameData.Inst in : ly.insts) drawInst(in, ly, g, cx - hw, cy - hh, cx + hw, cy + hh);
+            g.popLayer();
+        }
+    }
+
+    /** Draws one nine-patch piece; zero-sized pieces are skipped. */
+    private static void piece(Gfx g, String tex, int sx, int sy, int sw, int sh, double x, double y, double w, double h, double alpha) {
+        if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return;
+        g.sprite(tex, sx, sy, sw, sh, x, y, w, h, 0, 0, 0, alpha);
+    }
+
+    private void drawInst(GameData.Inst in, GameData.Layer ly, Gfx g, double vl, double vt, double vr, double vb) {
+        GameData.Type t = in.type; double alpha = in.opacity * ly.opacity;
+        double left = in.x - in.hx * in.w, top = in.y - in.hy * in.h;
+        if (t.plugin != GameData.P_TILEMAP) {                                // cheap rejection before any drawing / text wrapping work
+            if (alpha <= 0.003) return;
+            double r = Math.abs(in.w) + Math.abs(in.h);
+            if (in.x + r < vl || in.x - r > vr || in.y + r < vt || in.y - r > vb) return;
+        }
+        switch (t.plugin) {
+            case GameData.P_SPRITE: {
+                if (!in.visible) { skippedInvisible++; return; }
+                java.util.List<GameData.Frame> frames = in.anim != null && t.anims.containsKey(in.anim) ? t.anims.get(in.anim) : t.firstAnim;
+                if (frames == null || frames.isEmpty()) return;
+                GameData.Frame f = frames.get(Math.max(0, Math.min(in.frame, frames.size() - 1)));
+                g.sprite(f.file, f.ox, f.oy, f.w, f.h, in.x, in.y, in.w, in.h, in.hx, in.hy, in.angle, alpha);
+                drawn++; return;
+            }
+            case GameData.P_TILEMAP: {
+                if (!in.visible || in.tiles == null || t.tex == null || in.tileW <= 0 || in.tileH <= 0 || in.w <= 0 || in.h <= 0) return;
+                int iw = g.imageWidth(t.tex), ih = g.imageHeight(t.tex);
+                int cols = (iw - in.tileXOff + in.tileXSp) / (in.tileW + in.tileXSp);
+                if (cols <= 0) return;
+                double cl = Math.max(vl, left), cr = Math.min(vr, left + in.w);
+                double ct = Math.max(vt, top),  cb = Math.min(vb, top + in.h);
+                if (cr <= cl || cb <= ct) return;
+                int maxTx = Math.min(in.mapW - 1, (int) Math.ceil(in.w / in.tileW) - 1);
+                int maxTy = Math.min(in.mapH - 1, (int) Math.ceil(in.h / in.tileH) - 1);
+                int x0 = Math.max(0, (int) Math.floor((cl - left) / in.tileW)), x1 = Math.min(maxTx, (int) Math.floor((cr - 1e-6 - left) / in.tileW));
+                int y0 = Math.max(0, (int) Math.floor((ct - top) / in.tileH)),  y1 = Math.min(maxTy, (int) Math.floor((cb - 1e-6 - top) / in.tileH));
+                double rightBound = left + in.w, bottomBound = top + in.h;
+                for (int ty = y0; ty <= y1; ty++) for (int tx = x0; tx <= x1; tx++) {
+                    int id = in.tiles[ty * in.mapW + tx];
+                    if (id == -1) continue;
+                    int idx = id & 0x1FFFFFFF;
+                    int sx = in.tileXOff + (idx % cols) * (in.tileW + in.tileXSp), sy = in.tileYOff + (idx / cols) * (in.tileH + in.tileYSp);
+                    int fl = ((id & 0x80000000) != 0 ? Gfx.TILE_H : 0) | ((id & 0x40000000) != 0 ? Gfx.TILE_V : 0) | ((id & 0x20000000) != 0 ? Gfx.TILE_D : 0);
+                    double dx = left + tx * in.tileW, dy = top + ty * in.tileH;
+                    double dw = Math.min(in.tileW, rightBound - dx), dh = Math.min(in.tileH, bottomBound - dy);
+                    if (dw <= 0 || dh <= 0) continue;
+                    int sw = dw < in.tileW ? Math.max(1, (int) Math.round(in.tileW * (dw / in.tileW))) : in.tileW;
+                    int sh = dh < in.tileH ? Math.max(1, (int) Math.round(in.tileH * (dh / in.tileH))) : in.tileH;
+                    g.tile(t.tex, sx, sy, sw, sh, dx, dy, dw, dh, fl);
+                }
+                drawn++; return;
+            }
+            case GameData.P_TILEDBG:
+                if (!in.visible || t.tex == null) { skippedInvisible++; return; }
+                g.tiled(t.tex, left, top, in.w, in.h, alpha); drawn++; return;
+            case GameData.P_NINEPATCH: {
+                if (!in.visible || t.tex == null) { skippedInvisible++; return; }
+                int iw = g.imageWidth(t.tex), ih = g.imageHeight(t.tex);
+                int l = in.mL, r = in.mR, tp = in.mT, b = in.mB;
+                double cw = in.w - l - r, ch = in.h - tp - b;
+                if (cw < 0 || ch < 0) return;
+                int mw = iw - l - r, mh = ih - tp - b;
+                piece(g, t.tex, 0, 0, l, tp, left, top, l, tp, alpha);
+                piece(g, t.tex, iw - r, 0, r, tp, left + in.w - r, top, r, tp, alpha);
+                piece(g, t.tex, 0, ih - b, l, b, left, top + in.h - b, l, b, alpha);
+                piece(g, t.tex, iw - r, ih - b, r, b, left + in.w - r, top + in.h - b, r, b, alpha);
+                if (mw > 0) {
+                    piece(g, t.tex, l, 0, mw, tp, left + l, top, cw, tp, alpha);
+                    piece(g, t.tex, l, ih - b, mw, b, left + l, top + in.h - b, cw, b, alpha);
+                }
+                if (mh > 0) {
+                    piece(g, t.tex, 0, tp, l, mh, left, top + tp, l, ch, alpha);
+                    piece(g, t.tex, iw - r, tp, r, mh, left + in.w - r, top + tp, r, ch, alpha);
+                }
+                if (mw > 0 && mh > 0) piece(g, t.tex, l, tp, mw, mh, left + l, top + tp, cw, ch, alpha);
+                drawn++; return;
+            }
+            case GameData.P_TEXT:
+                if (!in.visible) { skippedInvisible++; return; }
+                TextLayout.draw(g, in, alpha, left, top); drawn++; return;
+            default:
+                unsupported++; unsupportedByPlugin[t.plugin]++;
+        }
+    }
+}

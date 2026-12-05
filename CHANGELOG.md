@@ -1,0 +1,155 @@
+# Changelog
+
+All notable changes to the **Mini DAYZ — Native Android Java Port (LibGDX)** are documented in this file.
+
+Versioning scheme:
+- **`1.x.y`** — Native Java/LibGDX port implementation, vanilla parity, performance optimization, and bug fixes.
+- **`2.0.0+`** — Reserved for brand-new features and content expansions.
+
+---
+
+## [1.1.5] - 2026-12-05
+
+### Added
+- Full project documentation in `README.md` (architecture, build instructions, versioning policy, credits, and donation wallet section).
+- Organized version history in `CHANGELOG.md` tracking all port releases from `1.0.0` onward.
+
+### Changed
+- Upgraded Main Menu version badge (`Engine.PORT_VERSION`) from integer `Port v1` to semantic string **`Port v1.1.5`**, synchronized with `android/build.gradle` (`versionCode 24`, `versionName "1.1.5"`), `AndroidManifest.xml`, and GitHub Actions APK artifact naming.
+
+---
+
+## [1.1.4] - 2026-12-04
+
+### Added
+- Main Menu version badge (`Port v1`) replacing the legacy `1.4.1` text in the top-left corner (`Engine.syncMenuUi`).
+- Centered bottom copyright & port credit footer on the Main Menu (`Mini DAYZ © Bohemia Interactive • Android Java Port`), automatically hidden inside sub-menus.
+
+### Changed
+- Removed legacy `Facebook`, `VK`, and `More games` buttons (`157`, `158`, `159`) cleanly from `menu_draw_main`.
+- Reduced `loot_checker2` interaction polling from `0.5s` to `0.1s` for instant pickup button activation.
+- Increased immediate pickup button radius from `17px` to `32px` so items dropped at the player's feet or next to indoor obstacles can be picked up immediately.
+- Increased `Zeds_common` zombie chase/re-engage responsiveness from `1.0s` to `0.25s` (keeping authentic `1.0s` melee damage timing).
+
+### Fixed
+- **Zombie Chase & Aiming (`Lib.turretTick`):** Replaced approximate predictive lead with Construct 2's exact quadratic intercept solver so zombies no longer over-lead upward and run past the player without attacking.
+- **Vertical Fence Tunneling (`Lib.updateBehaviors0` & `worldPoly`):** Added `2px` movement sub-stepping in `EightDir` and widened vertical park fence hitboxes (`t336` frame 13) from `3px` to `8px` (`x-4..x+4`) so players cannot pass through thin vertical fences from any direction.
+- **Indoor Wall-Adjacent Item Pickup (`Lib.hasClearRay`):** Trimmed the final `8px` of `t184.interactor` LOS rays toward ground items (`FAM_t918`), fixing inability to pick up items resting against indoor walls or dropped near obstacles.
+
+---
+
+## [1.1.3] - 2026-12-04
+
+### Fixed
+- **Campfire & Fallback Sprite Animations (`GameData.java` & `Lib.animate`):** Normalized sprites whose initial layout animation name does not exist (e.g., `Default` on `t253 fireplace`) to fall back to their first defined animation, matching Construct 2's `Sprite.Instance.onCreate()`. Restored the 4-frame 15 FPS campfire flame animation, blood hit splashes (`t521`), ground dust impacts (`t584`), and corpse death animations (`t470`, `t473`, `t588`, `t610`, `t893`).
+
+---
+
+## [1.1.2] - 2026-12-04
+
+### Fixed
+- **Container Creation & `OnCreated` Ordering (`Engine.create`):** Allocated and linked all container partners (`partners`) and narrowed their SOL (including parent families) **before** firing `Sprite.cnds.OnCreated`. Fixed detached skins, detached floating HP bars, and invisible circling `eyes` on all container NPCs and animals (wolves, deer, rabbits, dogs, screamers, tanks, bandits, and friendly bots).
+- **3-Pass Pin Chain Solver (`Lib.updatePins`):** Expanded pin resolution to 3 passes so 3-level chains (`eyes -> skin -> hp_bg -> hp_bar`) stay strictly locked regardless of type index order.
+- **Strict NPC Skin & HP Bar Synchronization (`Engine.syncNpcAndTargeter`):** Enforced exact pinning of NPC skins and HP bars (`t601`/`t602`, `t524`/`t523`), clamped HP bar width `>= 0` to prevent inverted bars on overkill, and reaped orphaned bars immediately.
+- **Off-Screen Map Template Isolation:** Prevented off-screen Map templates (`y < -400`) from ticking `Bullet`/`Turret` or being targeted by `LOS` / `PlayerAim`.
+
+---
+
+## [1.1.1] - 2026-12-04
+
+### Fixed
+- **Ghost Zombies & Stuck Target Reticle (`Engine.destroy` & `syncNpcAndTargeter`):** Destroying any `FAM_t941` zombie skin now immediately destroys its linked `eyes` controller (`t247`, `t714`, `t270`, `t393`, `t713`), reaps orphaned zombie eyes, and unlocks/re-targets `t500(gui_target)` immediately on kill so the red aim reticle switches smoothly to the next living enemy.
+- **Accurate Enemy Combat Hitboxes (`Lib.worldPoly` & `Lib.overlaps`):** Tightened enemy combat hitboxes (`FAM_t941` zombies, `t847` tank, `t710` screamer, and enemy bots) from padded `30x30` squares to true body silhouettes (`16x22`, `18x22`, `24x28`), and applied a `16x22` combat box to `t172(player_collision_base)` exclusively for enemy melee/combat overlap while preserving `30x30` for looting and doors.
+- **Enemy Melee Weapon Reach (`Lib.bulletTick`):** Capped enemy-owned `t195(melee_swing_general)` speed (`45px/s`) and travel distance (`10px`) so melee bandits only deal damage at genuine close-quarters contact.
+
+---
+
+## [1.1.0] - 2026-12-04
+
+### Added
+- **Real Line of Sight (`LOS`) with Obstacle Raycasting:** Implemented `AddObstacle`, `ClearObstacles`, `SetRange`, `SetCone`, and `SetObstacles` (shared per type+behavior) with true polygon-edge and tilemap raycasting in `HasLOSToObject`. NPCs and players can no longer see or shoot through building walls (`FAM_t927`), large obstacles (`t339`), forests (`t202`), or bunker walls (`t781`), while maintaining clear sight through open doorways.
+- **Complete `Turret` Behavior (`K_TURRET`):** Implemented `AddTarget`, `ClearTargets`, `SetEnabled`, `SetRange`, `SetPredictiveAim`, `SetProjectileSpeed`, `SetRateOfFire`, `SetRotate`, `SetRotateSpeed`, `SetTargetMode`, `HasTarget`, `OnTargetAcquired`, and `TargetUID`.
+- **Complete `Bullet` Solid Physics:** Implemented Construct 2 `bounceOffSolids` with sub-stepped movement, X/Y axis reflection, corner sliding, 8-direction diagonal normal probing, `Bullet.acts.Bounce(obj)` for grenades/flares/NPCs, and automatic `angleOfMotion` synchronization.
+- **Spatial Hash Grid Broadphase (`160px` cells):** Added lazily-rebuilt spatial hashing for all solid sprites and direct tilemap checks to accelerate `solidHit()`, `Bullet` bouncing, and `LOS` raycasting.
+- **Save/Load Format v3 (`0x4D445A33`):** Persists `LOS` obstacle lists and `Turret` target lists across save/load states (backward-compatible with `v1`/`v2` saves).
+
+---
+
+## [1.0.7] - 2026-12-04
+
+### Fixed
+- **Broken / Sharp-Cut Roads (`LayoutRenderer.java` & `Engine.java`):** Clipped `P_TILEMAP` rendering strictly to each instance's `(in.w, in.h)` bounds (matching Construct 2's `Tilemap.drawGL`) and normalized the Island 1 chunk template (`t475`) to exact `17x17` (`1020x1020`) so chunks align seamlessly without grass overwriting neighboring roads.
+- **Utility Pole Directional Depth & Blocking (`Engine.syncObstacleDepth` & `Lib.worldPoly`):** Aligned `t432` utility pole depth-sorting (`Buildings` vs `Buildings_bg`) to `pb.y > baseY` and widened `t336` frame 23 pole base collision to `±7px` (`y-11..y+2`).
+
+---
+
+## [1.0.6] - 2026-12-04
+
+### Fixed
+- **Car Trunk Selection Highlight (`Sprite.acts.SetMirrored`):** Corrected `SetMirrored` polarity (`0 = Mirrored`, `1 = Not mirrored`) so white trunk outlines (`t232 car_loot_point`) on blue and red cars (`t204`, `t203`) align accurately on the trunk rather than projecting onto the ground.
+- **Stuck Empty Inventory Sub-Menus (`Engine.touchDown`, `Lib.dragMove`, `hideEmptyOrStaleSubMenu`):** Prevented finger-up ghost taps onto emptied clothing slots after pressing `Tear`, auto-closed sub-menus when starting item drags, and cleaned up empty orphan `t642(sub_menu_title)` panels.
+- **Park & Chainlink Fence Corners (`Lib.worldPoly`):** Trimmed 20px of top-rail air on vertical park fences (`t336` frame 13) and closed the 4px corner pocket on vertical chainlink fences (`t339` frame 7).
+
+---
+
+## [1.0.5] - 2026-12-04
+
+### Changed
+- **Coastal Map Generation Buffer (`generate_array_locations`):** Kept West and East shoreline columns (`col 0` and `col 15`) as natural coastal wilderness so towns, villages, cities, and hospitals generate ~1 chunk (~1020px) inland from the beach.
+- **GitHub Actions CI Workflow:** Upgraded workflow actions to `checkout@v5`, `setup-java@v5`, `setup-gradle@v5`, and `upload-artifact@v6` for zero Node 24 deprecation warnings.
+
+### Fixed
+- **Joystick Blocking During Rain & Near Trees (`Engine.uiHit` & `floatStickDown`):** Excluded non-interactive fullscreen overlays (`t663 rain_fade`, `t333 fade_sprite`, text log/hint boxes, stat icons/bars) from blocking touch input and added stale `stickTouch` recovery.
+- **Movement by Tap Direction (`Touch.exps.X` / `Y`):** Fixed no-layer `Touch.X` and `Touch.Y` expressions to return Construct 2 world/layout coordinates instead of raw screen coordinates.
+- **Natural Rain Streaks (`t266 rain_particle`):** Synced `Bullet` angle of motion on `SetAngle` and scaled/softened rain streaks (`0.55x` scale and max opacity).
+- **All 6 Tree Types Depth Sorting & Collision (`syncObstacleDepth` & `worldPoly`):** Unified North/South depth-sorting across all 6 tree types (`t175`, `t198`, `t200`, `t569`, `t570`, `t574`) with solid `±8px` trunk blocking.
+
+---
+
+## [1.0.4] - 2026-12-04
+
+### Fixed
+- **Family SOL Narrowing on Object Creation (`Engine.create1` & `Engine.prepare`):** Narrowed parent family SOLs to `[inst]` when creating/spawning instances (matching `c2runtime.js`). Stopped bot spawns (`bot.Spawn(FAM_t943)`) from pinning (`Pin2`), overriding animations (opposite running animation behind clothes), or detaching/destroying the player's own skin (`t736`).
+- **Player Rig Integrity (`Engine.syncPlayerRig`):** Kept player skin (`t184.v0`) and hands (`t184.v1`) strictly locked to `t184(player_base)` free of `Pin2` interference.
+- **Utility Pole & Tree Base Alignment:** Initial solid box refinement for narrow pole/tree bases (`t336` frames 10, 23, 27) and directional depth sorting for poles and tall trees.
+
+---
+
+## [1.0.3] - 2026-12-04
+
+### Added
+- Runtime `Text.acts.SetFontSize`, `SetFontColor`, and `SetFontFace` support in `Lib.java` (including regex escaping hotfix).
+- +30% mobile readability scaling (`SUB_MENU_EXTRA = 1.30`) for item interaction sub-menus (`t283`, `t642`) and their text labels (`t284`, `t643`, `t783`, `t784`).
+
+### Fixed
+- **Phantom Roads on Island 1:** Fixed tilemap template selection (`tilemapTileKinds`) so `t475(ground_lvl1_tilemap)` selects the uniform grass template (`Polygon/Layer 0`) instead of `Polygon/bg` with baked-in road tiles.
+- **Double / Ghost Player Running Animation:** Fixed `Sprite.acts.SetAnim`/`StartAnim` `from` parameter semantics, `AngleWithin` boundary epsilon, and added `syncIdlePlayerAnims()` to keep skin, hands, and worn clothing synchronized when stopping.
+
+---
+
+## [1.0.2] - 2026-12-03
+
+### Fixed
+- **Wall, Car & Obstacle Sticking (`Lib.pushOutSolidNearest`):** Implemented 8-directional solid push-out and binary-search surface sliding in `EightDir` and `Car` so rotating `t184(player_base)` next to solids never wedges the player.
+- **Complete Inventory Drag-and-Drop & Ground Drop:** Fixed inverted picker conditions (`!IsOverlapping`, `!HasLOSToObject`, `!PickDistance`) across 65 events and restored exact `c2runtime.js` own-before-family trigger dispatch order.
+- **Item Durability, Random Ammo & Ruined Logic:** Fixed `Function.cnds.CompareParam` out-of-bounds checks so `Spawn_drop` preserves randomized item condition (`25%..100%`) and magazine ammo counts.
+
+---
+
+## [1.0.1] - 2026-12-03
+
+### Fixed
+- **Clothing Alignment & Door/Obstacle Sizing (`Lib.applyFrameChange`):** Updated sprite dimensions proportionally and refreshed hotspots (`hx`, `hy`) on every frame/animation change, fixing misaligned worn clothes and oversized door blockers (`t339` frame 15) trapping players indoors.
+- **Collision & Solid Toggling:** Implemented `Sprite.acts.SetCollisions`, `solid.acts.SetEnabled`, and initial `collisionsEnabled` handling.
+- **Inventory Swap & Minimap Alignment:** Added per-call `Function` stack frames (`FuncFrame`), deferred `clearDeathRow()` across sibling triggers, fixed `system.cnds.PickAll`, synced container partners during picks/loops, and preserved `deathRow` readability for `generate_minimap`.
+
+---
+
+## [1.0.0] - 2026-12-01
+
+### Added
+- Initial native **Java + LibGDX** Android port architecture (`core/` + `android/`).
+- Construct 2 runtime engine (`Engine`, `EventModel`, `GameData`, `Lib`, `Values`) executing `data.js` and `refs.txt` directly without WebView.
+- Hardware-accelerated LibGDX renderer (`LayoutRenderer`, `LibGdxGfx`, `Tilemap`, `TextLayout`, `AndroidTextRasterizer`) supporting Sprites, Tilemaps, TiledBackgrounds, NinePatches, Text, parallax layers, and zoom.
+- Core behaviors (`EightDir`, `Car`, `Bullet`, `Pin`, `Fade`, `Timer`, `DragnDrop`, `ScrollTo`, `BoundToLayout`, `DestroyOutsideLayout`, `Flash`, `Rotate`, `Sin`, `Anchor`, `Solid`).
+- Native Android audio backend (`AndroidAudio`, `LibGdxAudio`), offline policy (`OfflinePolicy`), floating virtual joystick, binary GZIP save/load, and GitHub Actions signed Release APK pipeline.

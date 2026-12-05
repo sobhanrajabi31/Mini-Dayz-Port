@@ -1,0 +1,11 @@
+.gradle/
+build/
+**/build/
+android/libs/
+dist/
+local.properties
+.idea/
+*.iml
+.DS_Store
+original-source/
+.git_OLD/

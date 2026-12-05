@@ -1,0 +1,130 @@
+name: Build & Release MiniDayZ LibGDX APK
+
+on:
+  push:
+    branches: [ main, master, 'hotfix/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Extract version metadata
+        id: meta
+        run: |
+          VERSION=$(grep -E 'versionName\s+"[^"]+"' android/build.gradle | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "Failed to extract versionName from android/build.gradle"
+            exit 1
+          fi
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BRANCH="${GITHUB_REF_NAME}"
+          if [[ "$BRANCH" == hotfix/* ]]; then
+            SLUG=$(echo "$BRANCH" | sed 's/[^a-zA-Z0-9._-]/-/g')
+            TAG="v${VERSION}-${SLUG}-${SHORT_SHA}"
+            APK_NAME="MiniDayZ_LibGDX_Port_${TAG}.apk"
+            PRERELEASE="true"
+            TITLE="Mini DAYZ Port ${TAG} (Hotfix)"
+          else
+            TAG="v${VERSION}"
+            APK_NAME="MiniDayZ_LibGDX_Port_v${VERSION}.apk"
+            PRERELEASE="false"
+            TITLE="Mini DAYZ Native Port v${VERSION}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "Detected Version=$VERSION Tag=$TAG PreRelease=$PRERELEASE"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.5
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.5'
+
+      - name: Build Signed Release APK
+        run: gradle :android:assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK & Prepare Release Notes
+        run: |
+          mkdir -p dist
+          APK=$(find android/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "No release APK found!"
+            exit 1
+          fi
+          echo "Built APK: $APK"
+          cp "$APK" "dist/${{ steps.meta.outputs.apk_name }}"
+          ls -lh dist/
+
+          VERSION="${{ steps.meta.outputs.version }}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > dist/release_notes.md || true
+
+          if [ ! -s dist/release_notes.md ]; then
+            {
+              echo "## Mini DAYZ Native Port ${{ steps.meta.outputs.tag }}"
+              echo ""
+              echo "**Commit:** $(git log -1 --pretty='%s (%h)')"
+            } > dist/release_notes.md
+          fi
+          echo "" >> dist/release_notes.md
+          echo "---" >> dist/release_notes.md
+          echo "**APK File:** \`${{ steps.meta.outputs.apk_name }}\`" >> dist/release_notes.md
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: MiniDayZ_LibGDX_Port_${{ steps.meta.outputs.tag }}_APK
+          path: dist/${{ steps.meta.outputs.apk_name }}
+          retention-days: 30
+
+      - name: Publish Tag & GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK_PATH="dist/${{ steps.meta.outputs.apk_name }}"
+          TITLE="${{ steps.meta.outputs.title }}"
+          PRERELEASE="${{ steps.meta.outputs.prerelease }}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; updating tag, notes, and APK asset..."
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG" --force
+            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file dist/release_notes.md
+          else
+            echo "Creating new tag & release $TAG..."
+            FLAGS=""
+            if [ "$PRERELEASE" = "true" ]; then
+              FLAGS="--prerelease"
+            fi
+            gh release create "$TAG" "$APK_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file dist/release_notes.md \
+              $FLAGS
+          fi
