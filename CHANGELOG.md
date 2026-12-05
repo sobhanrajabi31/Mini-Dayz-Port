@@ -8,6 +8,20 @@ Versioning scheme:
 
 ---
 
+## [1.2.0] - 2026-12-05
+
+### Added
+- **Complete Audio Playback (`Audio.acts.Play` & `Audio.acts.PlayAtObject`):** Wired `P_AUDIO` asset filename extraction in `Lib.java`, restoring 41 previously silent game sounds including Main Menu ambient music (`ambient.ogg`), campfire guitar (`guitar.ogg`), bunker doors (`bunker_door.ogg`), car doors & engine shutoff (`car_door_open`, `car_engine_stop_uaz`, `car_engine_stop_volga`), radio noise (`radio_noise.ogg`), refuel/repair SFX, chest/door open SFX, and tutorial death music (`tutor_death.ogg`).
+- **3D Distance Attenuation & Stereo Directional Panning (`AudioOut`, `AndroidAudio`, `LibGdxAudio`, `Lib`, `GameData`):** Parsed Construct 2's authentic audio properties from `data.js` (`listenerZ=600`, `refDistance=600`, `maxDistance=10000`, `rolloffFactor=10`, inverse distance model) and added real-time left/right stereo panning with 18% crossfeed for positional sounds (gunshots, zombies, vehicles, campfires, radio).
+- **`MediaPlayer` Playback Rate & Reliable Completion (`AndroidAudio.java`):** Added API 23+ `PlaybackParams` speed modulation for streamed audio, `OnCompletionListener` for exact `Audio.cnds.OnEnded` triggers, and expanded `SoundPool` capacity from 24 to 32 simultaneous streams.
+
+### Fixed
+- **Inverted `Audio.acts.SetMuted` Logic (`Lib.java`):** Fixed mute/unmute polarity so toggling Sound ON in Settings no longer mutes `day_loop` and `night_loop` ambient tracks, and restored live positional volume + stereo pan on unmute.
+- **`Audio.acts.PlayByName` Looping & `SetSilent` Toggle (`Lib.java`):** Fixed `PlayByName` so folder selection (`Sounds` vs `Music`) no longer forces looping when `looping = 0`, added `SetSilent(2)` toggle support, and added empty-tag (`""`) targeting of the most recently played sound (`lastSound`).
+- **`AndroidAudio` Resource & Async Load Safety:** Wrapped `MediaMetadataRetriever` in `finally` to prevent descriptor leaks, handled `SoundPool.play() == 0` gracefully, and respected pause state during async sound/stream loading.
+
+---
+
 ## [1.1.5] - 2026-12-05
 
 ### Added

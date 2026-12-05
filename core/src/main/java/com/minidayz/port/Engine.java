@@ -30,7 +30,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.1.5";
+    public static final String PORT_VERSION = "1.2.0";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;

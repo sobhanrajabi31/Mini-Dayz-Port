@@ -393,18 +393,30 @@ public final class Lib {
             case "Car.acts.SetFriction": { double[] st = car(in, act.behavior); if (st != null) st[5] = n(a[0]); return false; }
             case "Car.acts.SetEnabled": { double[] st = car(in, act.behavior); if (st != null) st[8] = i(a[0]) == 1 ? 1 : 0; return false; }
             case "Car.acts.SimulateControl": { double[] st = car(in, act.behavior); if (st != null) { int k = i(a[0]); if (k == 0) st[C_L] = 1; else if (k == 1) st[C_R] = 1; else if (k == 2) st[C_U] = 1; else if (k == 3) st[C_D] = 1; } return false; }
-            case "Audio.acts.PlayByName": audioPlay(s(a[1]), i(a[0]) == 1 || i(a[2]) == 1, n(a[3]), s(a[4]), null, 0, 0, false, 0); return false;
-            case "Audio.acts.Play": return false;                                                   // plays a file chosen from the project list (4 uses, no names exported)
-            case "Audio.acts.PlayAtObjectByName": audioPlay(s(a[1]), i(a[2]) == 1, n(a[3]), s(a[8]), e.data.types.get(i(a[4])), 0, 0, true, n(a[7])); return false;
-            case "Audio.acts.PlayAtPositionByName": audioPlay(s(a[1]), i(a[2]) == 1, n(a[3]), s(a[10]), null, n(a[4]), n(a[5]), true, n(a[9])); return false;
-            case "Audio.acts.PlayAtObject": return false;                                          // file chosen from the project list (no name exported)
+            case "Audio.acts.PlayByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[4]), null, 0, 0, false, 0); return false;
+            case "Audio.acts.Play": audioPlay(audioFileName(a[0]), i(a[1]) != 0, n(a[2]), s(a[3]), null, 0, 0, false, 0); return false;
+            case "Audio.acts.PlayAtObjectByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[8]), e.data.types.get(i(a[4])), 0, 0, true, n(a[7])); return false;
+            case "Audio.acts.PlayAtPositionByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[10]), null, n(a[4]), n(a[5]), true, n(a[9])); return false;
+            case "Audio.acts.PlayAtObject": audioPlay(audioFileName(a[0]), i(a[1]) != 0, n(a[2]), s(a[7]), e.data.types.get(i(a[3])), 0, 0, true, n(a[6])); return false;
             case "Audio.acts.Stop": audioForTag(s(a[0]), 0, 0); return false;
-            case "Audio.acts.StopAll": if (e.audio != null) e.audio.stopAll(); sounds.clear(); return false;
+            case "Audio.acts.StopAll": if (e.audio != null) e.audio.stopAll(); sounds.clear(); lastSound = null; return false;
             case "Audio.acts.SetPlaybackRate": audioForTag(s(a[0]), 1, n(a[1])); return false;
             case "Audio.acts.SetPaused": audioForTag(s(a[0]), 2, i(a[1]) == 0 ? 1 : 0); return false;
-            case "Audio.acts.SetMuted": { String tg = s(a[0]).toLowerCase(); if (i(a[1]) == 0) mutedTags.add(tg); else mutedTags.remove(tg); audioForTag(tg, 3, i(a[1]) == 0 ? 0 : 1); return false; }
-            case "Audio.acts.SetSilent": if (e.audio != null) e.audio.setSilent(i(a[0]) == 0); return false;
-            case "Audio.acts.SetMasterVolume": if (e.audio != null) e.audio.setMaster(dbToGain(n(a[0]))); return false;
+            case "Audio.acts.SetMuted": {
+                String tg = s(a[0]).toLowerCase();
+                boolean mute = (i(a[1]) == 0);
+                if (!tg.isEmpty()) { if (mute) mutedTags.add(tg); else mutedTags.remove(tg); }
+                audioForTag(tg, 3, mute ? 1 : 0);
+                return false;
+            }
+            case "Audio.acts.SetSilent": {
+                int mode = i(a[0]);
+                if (mode == 2) audioSilent = !audioSilent;
+                else audioSilent = (mode == 0);
+                if (e.audio != null) e.audio.setSilent(audioSilent);
+                return false;
+            }
+            case "Audio.acts.SetMasterVolume": masterDb = n(a[0]); if (e.audio != null) e.audio.setMaster(dbToGain(masterDb)); return false;
             case "Audio.acts.SetListenerObject": listenerType = i(a[0]); return false;
             case "Timer.acts.StopTimer": { if (in == null) return false; Map<String, double[]> m = timers.get(in); if (m != null) m.remove(act.behavior + "|" + s(a[0]).toLowerCase()); return false; }
             case "scrollto.acts.Shake": e.shakeMag = n(a[0]); e.shakeStart = e.time; e.shakeEnd = e.time + n(a[1]); e.shakeMode = i(a[2]); return false;
@@ -1203,42 +1215,102 @@ public final class Lib {
     }
     /** EightDir state: [maxSpeed, accel, decel, dirs, setAngle, defaultControls, enabled, vx, vy, vectorSetThisTick, -, left, right, up, down]. */
     // =================================================================== Audio plugin
-    private static final class Snd { long h; String tag; double base, minDist, falloff, maxDist; GameData.Type objType; GameData.Inst obj; double px, py; boolean positional, ended, loop; }
+    private static final class Snd { long h; String tag; double base, px, py; GameData.Type objType; GameData.Inst obj; boolean positional, loop, muted; }
     private final List<Snd> sounds = new ArrayList<Snd>();
-    private int listenerType = -1; private double masterDb = 0; private final Set<String> mutedTags = new HashSet<String>();
+    private Snd lastSound;
+    private int listenerType = -1; private double masterDb = 0; private boolean audioSilent;
+    private final Set<String> mutedTags = new HashSet<String>();
     private static double dbToGain(double db) { return Math.pow(10, db / 20.0); }
-    private double positionalGain(Snd s) {                                                    // inverse distance model of the original plugin (reference distance 600)
-        GameData.Inst l = listenerType >= 0 ? first(e.data.types.get(listenerType)) : null; if (l == null) return 1;
-        double px = s.obj != null && !s.obj.dead ? s.obj.x : s.px, py = s.obj != null && !s.obj.dead ? s.obj.y : s.py;
-        double d = Math.hypot(px - l.x, py - l.y), ref = 600, max = 10000;
-        d = Math.max(ref, Math.min(max, d)); return ref / (ref + 1.0 * (d - ref));
+    private static String audioFileName(Object raw) {
+        if (raw instanceof List) { List<?> l = (List<?>) raw; if (!l.isEmpty()) return s(l.get(0)); }
+        return s(raw);
     }
+    /** Computes Construct 2 / Web Audio 3D distance attenuation and stereo pan [-1..+1] using data.js audio properties. */
+    private void positionalGainPan(Snd s, double[] outGainPan) {
+        GameData.Inst l = listenerType >= 0 ? first(e.data.types.get(listenerType)) : null;
+        if (l == null) { outGainPan[0] = 1.0; outGainPan[1] = 0.0; return; }
+        double px = s.obj != null && !s.obj.dead ? s.obj.x : s.px;
+        double py = s.obj != null && !s.obj.dead ? s.obj.y : s.py;
+        double[] ap = e.data.audioProps;
+        int distModel = (ap != null && ap.length > 4) ? (int) ap[4] : 1;
+        double lz = (ap != null && ap.length > 5 && ap[5] > 0) ? ap[5] : 600.0;
+        double ref = (ap != null && ap.length > 6 && ap[6] > 0) ? ap[6] : 600.0;
+        double max = (ap != null && ap.length > 7 && ap[7] > ref) ? ap[7] : 10000.0;
+        double rolloff = (ap != null && ap.length > 8 && ap[8] >= 0) ? ap[8] : 10.0;
+        double dx = px - l.x, dy = py - l.y;
+        double d = Math.sqrt(dx * dx + dy * dy + lz * lz);
+        double dc = Math.max(ref, Math.min(max, d));
+        double atten;
+        if (distModel == 0) { // Linear
+            atten = Math.max(0.0, 1.0 - rolloff * (dc - ref) / Math.max(1.0, max - ref));
+        } else if (distModel == 2) { // Exponential
+            atten = Math.pow(dc / ref, -rolloff);
+        } else { // Inverse (default in Mini DAYZ)
+            atten = ref / (ref + rolloff * (dc - ref));
+        }
+        double pan = dx / Math.sqrt(dx * dx + lz * lz);
+        outGainPan[0] = Math.max(0.0, Math.min(1.0, atten));
+        outGainPan[1] = Math.max(-1.0, Math.min(1.0, pan));
+    }
+    private boolean isSoundMuted(Snd s) { return s.muted || (!s.tag.isEmpty() && mutedTags.contains(s.tag)); }
+    private final double[] tmpAudioGP = new double[2];
     private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
         if (e.audio == null || name == null || name.isEmpty()) return;
         name = name.toLowerCase();
         Snd s = new Snd(); s.tag = tag == null ? "" : tag.toLowerCase(); s.base = dbToGain(db); s.loop = loop; s.positional = positional;
         if (positional) { s.objType = ot; s.obj = ot == null ? null : first(ot); s.px = x; s.py = y; if (ot != null && s.obj == null) return; }
-        double g = s.base * (positional ? positionalGain(s) : 1);
-        s.h = e.audio.play(name, loop, g); if (s.h == 0) return;
-        if (!s.tag.isEmpty() && mutedTags.contains(s.tag)) e.audio.setGain(s.h, 0);
+        double g = s.base, pan = 0.0;
+        if (positional) { positionalGainPan(s, tmpAudioGP); g = s.base * tmpAudioGP[0]; pan = tmpAudioGP[1]; }
+        if (isSoundMuted(s)) g = 0.0;
+        s.h = e.audio.play(name, loop, g, pan); if (s.h == 0) return;
         sounds.add(s);
+        lastSound = s;
     }
-    /** Called every tick: keeps positional sounds following their object and reports finished sounds (Audio: On ended). */
+    /** Called every tick: keeps positional sounds following their object with 3D attenuation + stereo panning and fires Audio: On ended. */
     void audioTick() {
         if (e.audio == null || sounds.isEmpty()) return;
         for (int k = sounds.size() - 1; k >= 0; k--) {
             Snd s = sounds.get(k);
-            if (!e.audio.isPlaying(s.h)) { sounds.remove(k); if (!s.tag.isEmpty()) e.fire(typeOfAudio(), "Audio.cnds.OnEnded", null, s.tag); continue; }
-            if (s.positional && !(s.tag.length() > 0 && mutedTags.contains(s.tag))) e.audio.setGain(s.h, s.base * positionalGain(s));
+            if (!e.audio.isPlaying(s.h)) {
+                sounds.remove(k);
+                if (lastSound == s) lastSound = null;
+                if (!s.tag.isEmpty()) e.fire(typeOfAudio(), "Audio.cnds.OnEnded", null, s.tag);
+                continue;
+            }
+            if (s.positional && !isSoundMuted(s)) {
+                positionalGainPan(s, tmpAudioGP);
+                e.audio.setGainPan(s.h, s.base * tmpAudioGP[0], tmpAudioGP[1]);
+            }
         }
     }
     private int typeOfAudio() { return e.typeOfPlugin(PL_AUDIO); }
     private boolean audioIsTagPlaying(String tag) { tag = tag.toLowerCase(); for (Snd s : sounds) if (s.tag.equals(tag) && e.audio != null && e.audio.isPlaying(s.h)) return true; return false; }
+    private void audioApplyOp(Snd s, int op, double v) {
+        switch (op) {
+            case 0: e.audio.stop(s.h); sounds.remove(s); if (lastSound == s) lastSound = null; break;
+            case 1: e.audio.setRate(s.h, v); break;
+            case 2: e.audio.pause(s.h, v != 0); break;
+            case 3:
+                s.muted = (v != 0);
+                if (isSoundMuted(s)) e.audio.setGain(s.h, 0);
+                else if (s.positional) { positionalGainPan(s, tmpAudioGP); e.audio.setGainPan(s.h, s.base * tmpAudioGP[0], tmpAudioGP[1]); }
+                else e.audio.setGainPan(s.h, s.base, 0.0);
+                break;
+            default: break;
+        }
+    }
     private void audioForTag(String tag, int op, double v) {
-        tag = tag.toLowerCase();
-        for (int k = sounds.size() - 1; k >= 0; k--) { Snd s = sounds.get(k); if (!s.tag.equals(tag)) continue;
-            switch (op) { case 0: e.audio.stop(s.h); sounds.remove(k); break; case 1: e.audio.setRate(s.h, v); break; case 2: e.audio.pause(s.h, v != 0); break;
-                case 3: e.audio.setGain(s.h, v == 0 ? s.base : 0); break; default: break; } }
+        if (e.audio == null) return;
+        tag = tag == null ? "" : tag.toLowerCase();
+        if (tag.isEmpty()) {
+            if (lastSound != null && sounds.contains(lastSound)) audioApplyOp(lastSound, op, v);
+            return;
+        }
+        for (int k = sounds.size() - 1; k >= 0; k--) {
+            Snd s = sounds.get(k);
+            if (!s.tag.equals(tag)) continue;
+            audioApplyOp(s, op, v);
+        }
     }
 
     // ---- Car behaviour (properties: max speed, acceleration, deceleration, steer speed, drift recover, friction, set angle, default controls, enabled)

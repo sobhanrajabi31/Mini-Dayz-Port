@@ -8,7 +8,7 @@ import java.util.Map;
 /** Reads the exported Construct 2 project (data.js) into plain Java objects. */
 public final class GameData {
     /** Plugin indices as ordered in cr.getObjectRefTable() of the exported runtime. */
-    public static final int P_NINEPATCH = 0, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
+    public static final int P_NINEPATCH = 0, P_AUDIO = 3, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
             P_TEXTBOX = 16, P_TEXT = 17, P_PARTICLES = 18, P_SPRITE = 19;
 
     public static final class Frame {
@@ -77,6 +77,8 @@ public final class GameData {
     public final List<Layout> layouts = new ArrayList<Layout>();
     /** Design ("original") size of the project; the parallax origin is its centre. */
     public int designW = 1024, designH = 768;
+    /** Audio plugin properties from data.js: [timescale, saveload, playInBg, panModel, distModel, listenerZ, refDist, maxDist, rolloff]. */
+    public double[] audioProps;
 
     public static GameData parse(String dataJs) { return parse(Json.parseEmbedded(dataJs)); }
 
@@ -112,6 +114,11 @@ public final class GameData {
                     ty.animProps.put((String) a.get(0), new double[]{n(a.get(1)), a.get(2) instanceof Boolean ? (((Boolean) a.get(2)) ? 1 : 0) : n(a.get(2)), n(a.get(4)), a.get(5) instanceof Boolean ? (((Boolean) a.get(5)) ? 1 : 0) : n(a.get(5))});
                     if (ty.firstAnim == null) ty.firstAnim = frames;
                 }
+            }
+            if (ty.plugin == P_AUDIO && t.size() > 14 && t.get(14) instanceof List) {
+                List<Object> ap = (List<Object>) t.get(14);
+                d.audioProps = new double[ap.size()];
+                for (int q = 0; q < ap.size(); q++) d.audioProps[q] = ap.get(q) instanceof Double ? (Double) ap.get(q) : 0.0;
             }
             d.types.add(ty);
         }

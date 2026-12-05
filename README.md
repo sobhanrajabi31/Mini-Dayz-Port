@@ -2,7 +2,7 @@
 
 A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
 
-> **Current Release:** `Port v1.1.5` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+> **Current Release:** `Port v1.2.0` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
@@ -30,11 +30,12 @@ The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 we
 This repository uses semantic-style versioning tailored to the port roadmap:
 
 - **`1.0.x`** — Core native runtime foundation, rendering, map generation, controls, and inventory parity.
-- **`1.1.x`** *(Current)* — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
+- **`1.2.x`** *(Current)* — Full audio parity, HUD SpriteFont2 & language selector, particle effects, night lighting FBO, and WebGL shader effects.
+- **`1.1.x`** — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
 
-The active version (`Port v1.1.5`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+The active version (`Port v1.2.0`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -101,7 +102,7 @@ Every push to `main` / `master` (or `hotfix/**`, or manual `workflow_dispatch`) 
 - [x] Full inventory drag-and-drop, world generation, controls & visual depth sorting (`1.0.x`)
 - [x] Real `LOS` obstacle raycasting, `Turret` AI, `Bullet` solid physics & spatial grid broadphase (`1.1.x`)
 - [x] Combat hitboxes, container sync, campfire/corpse animations & menu cleanup (`1.1.x`)
-- [ ] **Stage 1 (`1.2.0`):** Complete Audio Parity — `Audio.Play` / `Audio.PlayAtObject` (menu music, campfire guitar, car doors/engines, bunker doors, radio, refuel/repair), `SetMuted` fix & stereo directional panning
+- [x] **Stage 1 (`1.2.0`):** Complete Audio Parity — `Audio.Play` / `Audio.PlayAtObject` (menu music, campfire guitar, car doors/engines, bunker doors, radio, refuel/repair), `SetMuted` fix & stereo directional panning
 - [ ] **Stage 2 (`1.2.1`):** HUD SpriteFont2 & Language Selector — Temperature (`gui_heat_text`) & Radiation (`gui_radiation_text`) renderers + interactive 8-language dropdown (`List`) in Settings + `ZMoveToObject`
 - [ ] **Stage 3 (`1.2.2`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
 - [ ] **Stage 4 (`1.2.3`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
