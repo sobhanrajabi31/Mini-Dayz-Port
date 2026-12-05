@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-apk:
@@ -128,3 +129,19 @@ jobs:
               --notes-file dist/release_notes.md \
               $FLAGS
           fi
+
+      - name: Cleanup old workflow runs & artifacts
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CURRENT_RUN_ID="${{ github.run_id }}"
+          WORKFLOW_ID=$(gh api "repos/${{ github.repository }}/actions/runs/${CURRENT_RUN_ID}" --jq '.workflow_id')
+          echo "Cleaning up completed previous runs for workflow $WORKFLOW_ID (keeping run $CURRENT_RUN_ID)..."
+          gh api --paginate "repos/${{ github.repository }}/actions/workflows/${WORKFLOW_ID}/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.id != ${CURRENT_RUN_ID} and .status == \"completed\") | .id" \
+            | while read -r RUN_ID; do
+                [ -z "$RUN_ID" ] && continue
+                echo "Deleting old run $RUN_ID (and its artifacts)..."
+                gh api -X DELETE "repos/${{ github.repository }}/actions/runs/${RUN_ID}" || true
+              done

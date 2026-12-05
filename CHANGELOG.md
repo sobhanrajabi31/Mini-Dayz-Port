@@ -8,6 +8,18 @@ Versioning scheme:
 
 ---
 
+## [1.2.1] - 2026-12-06
+
+### Added
+- **Automated CI Run & Artifact Cleanup (`.github/workflows/build-apk.yml`):** Automatically deletes completed previous workflow runs and their artifacts after each successful build (while keeping all GitHub Releases and Tags permanently intact).
+
+### Fixed
+- **Wolves Reacting Behind Walls (`Lib.turretTick`):** Gated `Turret` target acquisition and retention for wolves (`t468`) and dogs (`t894`) through real `LineOfSight` obstacle raycasting (`FAM_t927` building walls & `t339` large obstacles), so wolves no longer track, rotate toward, or bark at players moving inside buildings.
+- **Outdoor NPC Spawning Inside Buildings (`Engine.findSafeNpcSpawn`):** Added an iterative expanding-ring outdoor clearance check (`>= 28px` perimeter outside all outdoor buildings and clear of solids) on `Map` NPC creation so neutral bots, bandits, zombies, and wolves never spawn inside houses or wedged in walls/doorways.
+- **Overlapping Trees & Vehicles + Depth Popping (`Engine.relocateTreeToFreeSpot` & `syncObstacleDepth`):** Added iterative two-way world prop separation when trees, cars, or buildings spawn (plus a lightweight visible-area sweep for delayed vehicles and existing saves), relocating overlapping trees together with their paired `t336` trunk colliders to guaranteed-clear spots (or removing boxed-in duplicates cleanly), and widened `syncObstacleDepth()` to the full visible viewport (`520x340px`) so trees no longer pop in and out when moving.
+
+---
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

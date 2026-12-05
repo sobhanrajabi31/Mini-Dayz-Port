@@ -30,7 +30,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.0";
+    public static final String PORT_VERSION = "1.2.1";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
@@ -491,7 +491,162 @@ public final class Engine {
             }
         }
     }
-    /** Depth-sorts utility poles (t432) and tall trees (t569/t570/t574) against player's feet so poles/trunks render behind or in front accurately. */
+    private static final int[] TREE_TYPES = { 175, 198, 200, 569, 570, 574 };
+    private static final double[] TREE_TRUNK_OFF = { 39.0, 40.0, 38.0, 52.0, 50.0, 47.0 };
+    private static final int[] BUILDING_ROOF_TYPES = { 298, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 423, 424, 508, 568, 649 };
+    private static final int[] CAR_WRECK_TYPES = { 181, 203, 204, 205, 228, 229, 230, 237, 251, 263, 434, 476, 477, 478, 479, 480, 568, 692, 806, 812, 857, 858, 859 };
+    private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
+    private static final double[] TREE_RADII = { 36, 64, 96, 132, 172, 216 };
+    private double lastTreeSweepTime = -10.0;
+
+    private static boolean isOutdoorNpcType(int ti) {
+        return ti == 243 || ti == 540 || ti == 522 || ti == 549 || ti == 827
+                || ti == 247 || ti == 270 || ti == 393 || ti == 713 || ti == 714 || ti == 709 || ti == 848 || ti == 468;
+    }
+    private static int treeTypeIndex(int ti) {
+        for (int k = 0; k < TREE_TYPES.length; k++) if (TREE_TYPES[k] == ti) return k;
+        return -1;
+    }
+    private static boolean isCarOrBuildingType(int ti) {
+        for (int k = 0; k < CAR_WRECK_TYPES.length; k++) if (CAR_WRECK_TYPES[k] == ti) return true;
+        for (int k = 0; k < BUILDING_ROOF_TYPES.length; k++) if (BUILDING_ROOF_TYPES[k] == ti) return true;
+        return false;
+    }
+    /** True if the box [x-hw..x+hw] x [y-hh..y+hh] enters any outdoor building (FAM_t927 interiors + building roofs) expanded by margin. */
+    private boolean overlapsOutdoorBuilding(double x, double y, double hw, double hh, double margin) {
+        if (data.types.size() > 927) {
+            List<GameData.Inst> blist = data.types.get(927).live;
+            for (int k = 0, n = blist.size(); k < n; k++) {
+                GameData.Inst b = blist.get(k);
+                if (b.dead || b.y < -400) continue;
+                double aw = Math.abs(b.w), ah = Math.abs(b.h);
+                double bl = b.x - b.hx * aw - margin, bt = b.y - b.hy * ah - margin;
+                if (x + hw >= bl && x - hw <= bl + aw + 2.0 * margin && y + hh >= bt && y - hh <= bt + ah + 2.0 * margin) return true;
+            }
+        }
+        for (int ti = 0; ti < BUILDING_ROOF_TYPES.length; ti++) {
+            int tid = BUILDING_ROOF_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> rlist = data.types.get(tid).live;
+            for (int k = 0, n = rlist.size(); k < n; k++) {
+                GameData.Inst b = rlist.get(k);
+                if (b.dead || b.y < -400) continue;
+                double aw = Math.abs(b.w), ah = Math.abs(b.h);
+                double bl = b.x - b.hx * aw - margin, bt = b.y - b.hy * ah - margin;
+                if (x + hw >= bl && x - hw <= bl + aw + 2.0 * margin && y + hh >= bt && y - hh <= bt + ah + 2.0 * margin) return true;
+            }
+        }
+        return false;
+    }
+    /** True if a box overlaps any static car, wrecked vehicle, crash site, or drivable vehicle expanded by margin. */
+    private boolean overlapsCarOrWreck(double minx, double miny, double maxx, double maxy, double margin) {
+        for (int ti = 0; ti < CAR_WRECK_TYPES.length; ti++) {
+            int tid = CAR_WRECK_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> clist = data.types.get(tid).live;
+            for (int k = 0, n = clist.size(); k < n; k++) {
+                GameData.Inst c = clist.get(k);
+                if (c.dead || c.y < -400) continue;
+                double aw = Math.abs(c.w), ah = Math.abs(c.h);
+                double cl = c.x - c.hx * aw - margin, ct = c.y - c.hy * ah - margin;
+                if (maxx >= cl && minx <= cl + aw + 2.0 * margin && maxy >= ct && miny <= ct + ah + 2.0 * margin) return true;
+            }
+        }
+        return false;
+    }
+    /** Finds a guaranteed outdoor NPC spawn point at least 28px clear of all buildings and out of solids. */
+    private double[] findSafeNpcSpawn(double ox, double oy) {
+        if (!overlapsOutdoorBuilding(ox, oy, 12.0, 14.0, 28.0) && !lib.isPointInSolid(ox, oy, 12.0)) return null;
+        int startDir = (nextUid * 3) & 15;
+        for (int ri = 0; ri < SPAWN_RADII.length; ri++) {
+            double r = SPAWN_RADII[ri];
+            for (int d = 0; d < 16; d++) {
+                double ang = ((startDir + d) & 15) * (Math.PI * 2.0 / 16.0);
+                double cx = ox + Math.cos(ang) * r, cy = oy + Math.sin(ang) * r;
+                if (cx < 180 || cx > layout.w - 180 || cy < 180 || cy > layout.h - 180) continue;
+                if (!overlapsOutdoorBuilding(cx, cy, 12.0, 14.0, 28.0) && !lib.isPointInSolid(cx, cy, 13.0)) {
+                    return new double[]{ cx, cy };
+                }
+            }
+        }
+        return null;
+    }
+    private GameData.Inst getTreeCollider(GameData.Inst tr) {
+        if (tr == null || tr.vars == null) return null;
+        int ti = tr.type.index;
+        int vi = (ti == 175 || ti == 200) ? 1 : 2;
+        if (vi >= tr.vars.length) return null;
+        int uid = (int) Values.num(tr.vars[vi]);
+        if (uid <= 0) return null;
+        GameData.Inst c = byUid(uid);
+        return (c != null && !c.dead && c.type.index == 336) ? c : null;
+    }
+    private void destroyTreeWithCollider(GameData.Inst tr) {
+        GameData.Inst col = getTreeCollider(tr);
+        if (col != null) destroy(col);
+        destroy(tr);
+    }
+    /** True if placing a tree at (tx, ty) keeps its trunk and lower canopy clear of buildings, cars, poles, solids, and other trees. */
+    private boolean isTreeSpotClear(GameData.Inst self, GameData.Inst ownCol, double tx, double ty, double trunkOff) {
+        double bx = tx, by = ty + trunkOff;
+        if (layout == null || bx < 120 || bx > layout.w - 120 || by < 120 || by > layout.h - 120) return false;
+        if (overlapsOutdoorBuilding(bx, by, 22.0, 18.0, 16.0)) return false;
+        if (overlapsCarOrWreck(bx - 24.0, by - 32.0, bx + 24.0, by + 14.0, 18.0)) return false;
+        if (data.types.size() > 432) {
+            List<GameData.Inst> poles = data.types.get(432).live;
+            for (int k = 0, n = poles.size(); k < n; k++) {
+                GameData.Inst p = poles.get(k);
+                if (p.dead || p.y < -400) continue;
+                if (Math.abs(p.x - bx) < 34.0 && Math.abs(p.y - by) < 32.0) return false;
+            }
+        }
+        if (lib.isPointInSolid(bx, by, 14.0, ownCol)) return false;
+        for (int ti = 0; ti < TREE_TYPES.length; ti++) {
+            List<GameData.Inst> tlist = data.types.get(TREE_TYPES[ti]).live;
+            double oOff = TREE_TRUNK_OFF[ti];
+            for (int k = 0, n = tlist.size(); k < n; k++) {
+                GameData.Inst ot = tlist.get(k);
+                if (ot == self || ot.dead || ot.y < -400) continue;
+                if (Math.abs(ot.x - bx) < 34.0 && Math.abs((ot.y + oOff) - by) < 28.0) return false;
+            }
+        }
+        return true;
+    }
+    /** Relocates an overlapping tree (and its paired t336 trunk collider) iteratively to the nearest guaranteed-clear spot; returns false if none exists nearby. */
+    private boolean relocateTreeToFreeSpot(GameData.Inst tr, double trunkOff) {
+        GameData.Inst ownCol = getTreeCollider(tr);
+        if (isTreeSpotClear(tr, ownCol, tr.x, tr.y, trunkOff)) return true;
+        int startDir = (tr.uid * 5) % 12;
+        for (int ri = 0; ri < TREE_RADII.length; ri++) {
+            double r = TREE_RADII[ri];
+            for (int d = 0; d < 12; d++) {
+                double ang = ((startDir + d) % 12) * (Math.PI * 2.0 / 12.0);
+                double cx = tr.x + Math.cos(ang) * r, cy = tr.y + Math.sin(ang) * r;
+                if (isTreeSpotClear(tr, ownCol, cx, cy, trunkOff)) {
+                    double dx = cx - tr.x, dy = cy - tr.y;
+                    tr.x = cx; tr.y = cy;
+                    if (ownCol != null) { ownCol.x += dx; ownCol.y += dy; }
+                    lib.markSolidGridDirty();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    /** Sweeps trees near a newly spawned car/building and relocates (or removes if boxed in) any that now overlap. */
+    private void resolveTreesNear(double cx, double cy, double maxDist) {
+        for (int ti = 0; ti < TREE_TYPES.length; ti++) {
+            List<GameData.Inst> tlist = data.types.get(TREE_TYPES[ti]).live;
+            double off = TREE_TRUNK_OFF[ti];
+            for (int k = tlist.size() - 1; k >= 0; k--) {
+                GameData.Inst tr = tlist.get(k);
+                if (tr.dead || tr.y < -400) continue;
+                if (Math.abs(tr.x - cx) > maxDist || Math.abs((tr.y + off) - cy) > maxDist) continue;
+                if (!relocateTreeToFreeSpot(tr, off)) destroyTreeWithCollider(tr);
+            }
+        }
+    }
+    /** Depth-sorts utility poles (t432) and all 6 tree types across the visible viewport and clears any overlapping trees near cars/buildings. */
     private void syncObstacleDepth() {
         if (layout == null || !layout.name.equals("Map")) return;
         GameData.Inst pb = firstLive(184);
@@ -503,31 +658,35 @@ public final class Engine {
             else if (l.name.equalsIgnoreCase("Buildings_bg")) bg = l;
         }
         if (fg == null || bg == null) return;
-        // Utility poles (t432): sort cleanly against pole base (pb.y <= baseY -> pole on Buildings covers player; pb.y > baseY -> player in front)
+        // Utility poles (t432): sort cleanly against pole base across the full visible viewport
         GameData.Type t432 = data.types.get(432);
         for (int k = 0; k < t432.live.size(); k++) {
             GameData.Inst p = t432.live.get(k);
-            if (p.dead || !p.visible || p.w <= 4 || p.h <= 4 || p.layer == null) continue;
-            if (Math.abs(p.x - pb.x) > 160 || Math.abs(p.y - pb.y) > 220) continue;
+            if (p.dead || !p.visible || p.w <= 4 || p.h <= 4 || p.layer == null || p.y < -400) continue;
+            if (Math.abs(p.x - pb.x) > 520 || Math.abs(p.y - pb.y) > 360) continue;
             double baseY = p.y + (p.frame == 12 ? 2.0 : 0.0);
             GameData.Layer want = pb.y > baseY ? bg : fg;
             if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer.name.equalsIgnoreCase("Trees"))) {
                 p.layer.insts.remove(p); want.insts.add(p); p.layer = want;
             }
         }
-        // All 6 tree types: sort cleanly against trunk center (Imagepoint 1 Y):
-        // North of trunk (pb.y <= trunkY) -> tree on Buildings (covers player completely)
-        // South of trunk (pb.y > trunkY)  -> tree on Buildings_bg (player stands in front)
-        int[] allTrees = {175, 198, 200, 569, 570, 574};
-        double[] trunkOff = {39.0, 40.0, 38.0, 52.0, 50.0, 47.0};
-        for (int ti = 0; ti < allTrees.length; ti++) {
-            GameData.Type tt = data.types.get(allTrees[ti]);
-            double off = trunkOff[ti];
-            for (int k = 0; k < tt.live.size(); k++) {
+        // Periodic lightweight sweep for visible trees overlapping cars/buildings (also heals delayed SetPos cars and old savegames)
+        boolean sweepOverlap = (time - lastTreeSweepTime >= 0.5);
+        if (sweepOverlap) lastTreeSweepTime = time;
+        // All 6 tree types: sort cleanly against trunk center across the full visible viewport
+        for (int ti = 0; ti < TREE_TYPES.length; ti++) {
+            GameData.Type tt = data.types.get(TREE_TYPES[ti]);
+            double off = TREE_TRUNK_OFF[ti];
+            for (int k = tt.live.size() - 1; k >= 0; k--) {
                 GameData.Inst tr = tt.live.get(k);
-                if (tr.dead || !tr.visible || tr.layer == null) continue;
+                if (tr.dead || !tr.visible || tr.layer == null || tr.y < -400) continue;
                 double trunkY = tr.y + off;
-                if (Math.abs(tr.x - pb.x) > 140 || Math.abs(trunkY - pb.y) > 160) continue;
+                if (Math.abs(tr.x - pb.x) > 520 || Math.abs(trunkY - pb.y) > 340) continue;
+                if (sweepOverlap && (overlapsCarOrWreck(tr.x - 24.0, trunkY - 32.0, tr.x + 24.0, trunkY + 14.0, 18.0)
+                        || overlapsOutdoorBuilding(tr.x, trunkY, 22.0, 18.0, 14.0))) {
+                    if (!relocateTreeToFreeSpot(tr, off)) { destroyTreeWithCollider(tr); continue; }
+                    trunkY = tr.y + off;
+                }
                 GameData.Layer want = pb.y > trunkY ? bg : fg;
                 if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer.name.equalsIgnoreCase("Trees"))) {
                     tr.layer.insts.remove(tr); want.insts.add(tr); tr.layer = want;
@@ -1226,6 +1385,11 @@ public final class Engine {
     // ------------------------------------------------------------------ objects
     public GameData.Inst create(GameData.Type t, String layerName, double x, double y) {
         if (t.isFamily) { if (t.members.isEmpty()) return null; t = t.members.get(lib.rng.nextInt(t.members.size())); }
+        boolean onMap = layout != null && layout.name.equals("Map") && y > 0;
+        if (onMap && isOutdoorNpcType(t.index)) {
+            double[] safe = findSafeNpcSpawn(x, y);
+            if (safe != null) { x = safe[0]; y = safe[1]; }
+        }
         GameData.Inst main = allocInst(t, layerName, x, y);
         if (main == null) return null;
         List<GameData.Inst> group = null;
@@ -1257,6 +1421,15 @@ public final class Engine {
             for (int fk = 0; fk < t.families.size(); fk++) {
                 GameData.Type ft = t.families.get(fk);
                 ft.solAll = false; ft.sol = new ArrayList<GameData.Inst>(Collections.singletonList(main));
+            }
+        }
+        // Enforce world prop separation: never allow trees to overlap cars, buildings, poles, or each other
+        if (onMap && !main.dead) {
+            int treeIdx = treeTypeIndex(t.index);
+            if (treeIdx >= 0) {
+                if (!relocateTreeToFreeSpot(main, TREE_TRUNK_OFF[treeIdx])) destroyTreeWithCollider(main);
+            } else if (isCarOrBuildingType(t.index) || t.families.contains(data.types.get(927))) {
+                resolveTreesNear(main.x, main.y, Math.max(180.0, Math.max(Math.abs(main.w), Math.abs(main.h)) + 90.0));
             }
         }
         return main;
