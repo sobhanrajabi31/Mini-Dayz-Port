@@ -14,6 +14,9 @@ Versioning scheme:
 - **Direct Ground-Ammo Loading (`Engine.handleGroundSubMenuTap`):** Dragging ammunition directly from the ground (`pickpile`) onto an equipped pistol (`load_pistol`) or primary firearm (`Use` / `Load`) now loads the weapon directly without requiring inventory pickup first, plays the reload/eject sound, updates the remaining stack on the ground (or destroys it when empty), and refreshes the ground loot pile immediately.
 - **Universal Non-Building Obstacle Depth Sorting (`Engine.syncObstacleDepth`):** Extended dynamic North/South depth sorting (`Buildings` vs `Buildings_bg`) across all non-building movement-blocking world obstacles — benches (`t306`), trash dumpsters (`t305`), concrete blocks (`t309`), sandbags (`t860`), barricades (`t560`), Hesco barriers (`t887`/`t888`), fences (`t310`, `t248`, `t249`), tents (`t390`, `t691`), campfires (`t253`), waterpumps (`t435`), berry bushes (`t287`), and static/drivable vehicles — so approaching from above naturally renders the obstacle in front of the player while standing below renders the player in front.
 
+### Fixed
+- **Walkable Gap in Stacked Vertical Fences (`Lib.worldPoly`):** Restored the full vertical collision span on vertical park/court fences (`t336` frame 13: `y-24..y+30`, 54px over 49px segment spacing) and extended vertical chainlink fences (`t339` frame 7: `y-26..y+50`, 76px over 68px spacing) so players can no longer walk through mid-fence seams where the fence texture is visible.
+
 ---
 
 ## [1.2.1] - 2026-12-06
