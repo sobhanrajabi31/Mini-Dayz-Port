@@ -77,6 +77,10 @@ public final class Engine {
             callFunction("menu_draw_new");
             return;
         }
+        // Prevent delayed startup/loader timers (e.g. Tutorial_map_finished Wait(1)) from spawning Main Menu buttons behind an open Achievements/Characters/Weapons overlay
+        if (layout != null && layout.name.equals("Menu") && "menu_draw_main".equalsIgnoreCase(name) && isMenuOverlayVisible()) {
+            return;
+        }
         // Hide in-game pause menu immediately when clear_pause_menu is called (avoid 0.1s empty menu panel flash while Wait(0.1) absorbs tap)
         if (layout != null && layout.name.equals("Map") && "clear_pause_menu".equalsIgnoreCase(name)) {
             int[] pauseTypes = { 654, 408, 633, 846, 431, 720, 721, 623 };
@@ -117,15 +121,34 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
-        // Block disabled Main Menu buttons: Special Game Modes (v0==1001, deferred until Survival base is complete) & Current character (v0==228)
+        // Block disabled Main Menu buttons & prevent click-through onto hidden menu_elements while Achievements/Characters/Weapons is open
         // Iterate live instances directly (not picked/SOL, which may be stale between ticks)
         if (layout != null && layout.name.equals("Menu")) {
+            boolean overlayVis = isMenuOverlayVisible();
+            boolean switchingNow = Values.num(globals.get("switching")) != 0;
+            // Ignore rapid taps on Close X (t656) while a transition is still running (prevents menu_achieves_open race that spawns Main Menu behind Achievements)
+            if (switchingNow) {
+                List<GameData.Inst> xBtns = data.types.get(656).live;
+                for (int k = 0; k < xBtns.size(); k++) {
+                    if (hit(xBtns.get(k), sx, sy)) {
+                        t.tap = false;
+                        return;
+                    }
+                }
+            }
+            if (overlayVis) {
+                for (int k = 0; k < layout.layers.size(); k++) {
+                    GameData.Layer ly = layout.layers.get(k);
+                    if (ly.name.equalsIgnoreCase("menu_elements")) { ly.visible = false; break; }
+                }
+            }
             List<GameData.Inst> mBtns = data.types.get(623).live;
             for (int k = 0; k < mBtns.size(); k++) {
                 GameData.Inst b = mBtns.get(k);
                 if (!hit(b, sx, sy)) continue;
                 int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
-                if (bid == 1001 || (unlocksCurrentDisabled && bid == 228)) {
+                boolean onMenuEl = b.layer != null && b.layer.name.equalsIgnoreCase("menu_elements");
+                if (bid == 1001 || (unlocksCurrentDisabled && bid == 228) || (onMenuEl && b.opacity <= 0.15)) {
                     t.tap = false;
                     return;
                 }
@@ -341,16 +364,38 @@ public final class Engine {
         globals.put("Player_skin_type", (double) skin);
     }
 
+    /** True when the Achievements, Characters, or Weapons full-screen overlay is visibly open on the Menu layout. */
+    private boolean isMenuOverlayVisible() {
+        if (layout == null || !layout.name.equals("Menu")) return false;
+        GameData.Layer achLy = null;
+        for (int k = 0; k < layout.layers.size(); k++) {
+            if (layout.layers.get(k).name.equalsIgnoreCase("achieves")) { achLy = layout.layers.get(k); break; }
+        }
+        if (achLy == null) return false;
+        List<GameData.Inst> bgs = data.types.get(654).live;
+        for (int k = 0; k < bgs.size(); k++) {
+            GameData.Inst b = bgs.get(k);
+            if (!b.dead && b.layer == achLy && b.x > -500 && b.y > -500) return true;
+        }
+        List<GameData.Inst> frames = data.types.get(734).live;
+        for (int k = 0; k < frames.size(); k++) {
+            GameData.Inst fr = frames.get(k);
+            if (!fr.dead && fr.layer == achLy) return true;
+        }
+        return false;
+    }
+
     /** Updates Main Menu version badge, persistent centered bottom copyright footer, and responsive Unlocks/Achievements layout & Current button state. */
     private void syncMenuUi() {
         if (layout == null || !layout.name.equals("Menu")) return;
         ensureAllUnlocksAndValidSkin();
-        GameData.Layer ul = null, testLy = null, achLy = null;
+        GameData.Layer ul = null, testLy = null, achLy = null, menuElLy = null;
         for (int k = 0; k < layout.layers.size(); k++) {
             GameData.Layer ly = layout.layers.get(k);
             if (ly.name.equalsIgnoreCase("update_elements")) ul = ly;
             else if (ly.name.equalsIgnoreCase("test")) testLy = ly;
             else if (ly.name.equalsIgnoreCase("achieves")) achLy = ly;
+            else if (ly.name.equalsIgnoreCase("menu_elements")) menuElLy = ly;
         }
         if (ul == null) return;
         double[] tl = screenToLayer(ul, 0, 0);
@@ -417,10 +462,57 @@ public final class Engine {
         // Safe close X button, clean Unlocks (Characters / Weapons) centering without touching achieves layer scale (keeps Achievements intact & zero shrink-flash)
         if (achLy == null) return;
         achLy.scale = 1.0;
+        GameData.Inst achBg = null;
+        List<GameData.Inst> allBgs = data.types.get(654).live;
+        for (int k = 0; k < allBgs.size(); k++) {
+            GameData.Inst b = allBgs.get(k);
+            if (!b.dead && b.layer == achLy && (b.vars == null || b.vars.length == 0 || (int) Values.num(b.vars[0]) == 1)) {
+                achBg = b;
+                break;
+            }
+        }
+        boolean achPanelOnScreen = achBg != null && achBg.x > -500 && achBg.y > -500;
+        boolean switchingNow = Values.num(globals.get("switching")) != 0;
+        // Self-heal stale menu_achieves_open when Achievements panel is off-screen so re-opening Achievements can never wipe out the Main Menu
+        if (!achPanelOnScreen && !switchingNow) {
+            if (Values.num(globals.get("menu_achieves_open")) != 0) {
+                globals.put("menu_achieves_open", 0.0);
+            }
+            if (sec.equalsIgnoreCase("achievements")) {
+                globals.put("menu_achieves_open", 0.0);
+                globals.put("menu_section", "main");
+                sec = "main";
+                boolean hasMenuBtn = false;
+                if (menuElLy != null) {
+                    for (int k = 0; k < menuBtns.size(); k++) {
+                        GameData.Inst b = menuBtns.get(k);
+                        if (!b.dead && b.layer == menuElLy) { hasMenuBtn = true; break; }
+                    }
+                }
+                if (!hasMenuBtn) callFunction("menu_draw_main");
+            }
+        }
         boolean inChars = sec.equalsIgnoreCase("character");
         boolean inWeapons = sec.equalsIgnoreCase("weapons");
-        boolean inAch = sec.equalsIgnoreCase("achievements") || Values.num(globals.get("menu_achieves_open")) == 1;
+        boolean inAch = achPanelOnScreen || (sec.equalsIgnoreCase("achievements") && switchingNow);
         boolean inOverlay = inChars || inWeapons || inAch;
+        if (achPanelOnScreen && !inChars && !inWeapons && !sec.equalsIgnoreCase("achievements")) {
+            globals.put("menu_section", "achievements");
+        }
+        // Hide menu_elements completely whenever Achievements / Characters / Weapons is open so taps can never hit hidden Main Menu buttons underneath
+        if (menuElLy != null) {
+            menuElLy.visible = !inOverlay;
+            if (inOverlay && !switchingNow) {
+                for (int k = menuBtns.size() - 1; k >= 0; k--) {
+                    GameData.Inst b = menuBtns.get(k);
+                    if (!b.dead && b.layer == menuElLy) destroy(b);
+                }
+                for (int k = menuLbls.size() - 1; k >= 0; k--) {
+                    GameData.Inst lb = menuLbls.get(k);
+                    if (!lb.dead && lb.layer == menuElLy) destroy(lb);
+                }
+            }
+        }
         if (!inOverlay) {
             unlocksCurrentDisabled = false;
             unlocksCharsAligned = false;
@@ -460,7 +552,6 @@ public final class Engine {
                         nm.x = stats.x + stats.w;
                         nm.y = stats.y + 18.0 * idx;
                     }
-                    GameData.Inst achBg = firstLive(654);
                     if (achBg != null && achBg.layer == achLy) lib.refreshPinsTo(achBg);
                 }
             }
@@ -1335,6 +1426,12 @@ public final class Engine {
         linkContainers();
         scrollX = data.designW / 2.0; scrollY = data.designH / 2.0;
         active.clear(); activate(layout.sheet);
+        if ("Menu".equals(layout.name)) {
+            // Reset persistent Menu overlay globals on every Menu entry (prevents stuck menu_achieves_open=1 after returning from gameplay)
+            globals.put("menu_achieves_open", 0.0);
+            globals.put("menu_section", "main");
+            globals.put("switching", 0.0);
+        }
         if ("Map".equals(layout.name) || "Menu".equals(layout.name)) ensureAllUnlocksAndValidSkin();
         lib.initLayoutInstances();
         elseRan = false;
