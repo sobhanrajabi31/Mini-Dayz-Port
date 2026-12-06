@@ -393,14 +393,14 @@ public final class Engine {
                     bg.x = cx; bg.y = cy; bg.w = aw + 6.0; bg.h = availH + 4.0;
                 }
             }
-            // Center description text (t677)
+            // Center description text (t677: h=100, hy=0.5, valign=0 -> top = y - 50) clearly below portrait row
             List<GameData.Inst> descs = data.types.get(677).live;
             for (int k = 0; k < descs.size(); k++) {
                 GameData.Inst dt = descs.get(k);
                 if (dt.dead || dt.layer != achLy) continue;
                 dt.w = Math.min(520.0, aw - 48.0);
                 dt.x = cx;
-                dt.y = inChars ? (cy + 34.0) : (cy + 50.0);
+                dt.y = inChars ? (cy + 44.0) : (cy + 50.0);
                 dt.halign = 1;
             }
             // Center Select/Current button (t623 v0==228), align its label (t408 v0==1) to exact ImagePoint 1, and enforce Current disabled lock
@@ -417,7 +417,7 @@ public final class Engine {
             unlocksCurrentDisabled = isCurrent;
             List<GameData.Inst> btns = data.types.get(623).live;
             GameData.Inst selectBtn = null;
-            double btnY = Math.min(cy + 104.0, (abr[1] - 48.0) - 24.0);
+            double btnY = Math.min(cy + 102.0, (abr[1] - 48.0) - 26.0);
             for (int k = 0; k < btns.size(); k++) {
                 GameData.Inst b = btns.get(k);
                 if (!b.dead && b.layer == achLy && b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
@@ -432,8 +432,8 @@ public final class Engine {
                 GameData.Inst lb = labels.get(k);
                 if (lb.dead || lb.layer != achLy) continue;
                 if (selectBtn != null && lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == 1) {
-                    lb.x = lib.imagePoint(selectBtn, 1, true);
-                    lb.y = lib.imagePoint(selectBtn, 1, false);
+                    lb.x = lib.imagePoint(selectBtn, 1.0, true);
+                    lb.y = lib.imagePoint(selectBtn, 1.0, false);
                     lb.opacity = isCurrent ? 0.45 : 1.0;
                 }
             }
@@ -459,24 +459,24 @@ public final class Engine {
                 List<GameData.Inst> strips = data.types.get(825).live;
                 for (int k = 0; k < strips.size(); k++) { GameData.Inst st = strips.get(k); if (!st.dead && st.layer == achLy) { st.x = cx; st.y = cy; st.w = aw; st.h = availH; } }
             } else if (inChars) {
-                // Align the 15-character carousel immediately upon creation (zero post-wait jump) so Char 1 starts cleanly inside the left margin and scrolls smoothly to Char 15
+                // Align the 15-character carousel using t734 frame centers (hot 0.51,0.49) immediately on creation so Char 1 starts cleanly inside the left margin and leaves generous clearance above description text
                 List<GameData.Inst> chars = data.types.get(595).live;
                 GameData.Inst strip = null;
                 List<GameData.Inst> strips = data.types.get(825).live;
                 for (int k = 0; k < strips.size(); k++) if (!strips.get(k).dead && strips.get(k).layer == achLy) { strip = strips.get(k); break; }
-                int liveChars = 0;
+                int liveFrames = 0;
                 double minX = 1e18, maxX = -1e18, sumY = 0;
-                for (int k = 0; k < chars.size(); k++) {
-                    GameData.Inst ch = chars.get(k);
-                    if (ch.dead || ch.layer != achLy) continue;
-                    if (ch.x < minX) minX = ch.x; if (ch.x > maxX) maxX = ch.x;
-                    sumY += ch.y; liveChars++;
+                for (int k = 0; k < frames.size(); k++) {
+                    GameData.Inst fr = frames.get(k);
+                    if (fr.dead || fr.layer != achLy) continue;
+                    if (fr.x < minX) minX = fr.x; if (fr.x > maxX) maxX = fr.x;
+                    sumY += fr.y; liveFrames++;
                 }
-                if (liveChars >= 10 && strip != null && !unlocksCharsAligned) {
+                if (liveFrames >= 10 && strip != null && !unlocksCharsAligned) {
                     double targetLeft = atl[0] + 68.0;
-                    double targetY = Math.max(atl[1] + 62.0, cy - 68.0);
+                    double targetY = Math.max(atl[1] + 54.0, cy - 76.0);
                     double dx = targetLeft - minX;
-                    double dy = targetY - (sumY / liveChars);
+                    double dy = targetY - (sumY / liveFrames);
                     for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
                     for (int k = 0; k < frames.size(); k++) { GameData.Inst fr = frames.get(k); if (!fr.dead && fr.layer == achLy) { fr.x += dx; fr.y += dy; } }
                     double span = Math.max(0.0, maxX - minX);
