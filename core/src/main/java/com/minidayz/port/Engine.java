@@ -72,6 +72,21 @@ public final class Engine {
     void setCurrentReturnValue(Object v) { FuncFrame f = funcStack.peek(); if (f != null) f.retVal = v; else topReturnValue = v; }
     Object getLastReturnValue() { FuncFrame f = funcStack.peek(); return f != null ? f.lastChildRetVal : topReturnValue; }
     void invokeFunction(int fnObjType, String name, Object[] args) {
+        // Hide in-game pause menu immediately when clear_pause_menu is called (avoid 0.1s empty menu panel flash while Wait(0.1) absorbs tap)
+        if (layout != null && layout.name.equals("Map") && "clear_pause_menu".equalsIgnoreCase(name)) {
+            int[] pauseTypes = { 654, 408, 633, 846, 431, 720, 721, 623 };
+            for (int ti = 0; ti < pauseTypes.length; ti++) {
+                List<GameData.Inst> pl = data.types.get(pauseTypes[ti]).live;
+                for (int k = 0, n = pl.size(); k < n; k++) {
+                    GameData.Inst pi = pl.get(k);
+                    if (!pi.dead && pi.layer != null && (pi.layer.name.equalsIgnoreCase("GUI_elements")
+                            || pi.layer.name.equalsIgnoreCase("GUI_overs") || pi.layer.name.equalsIgnoreCase("GUI")
+                            || pi.layer.name.equalsIgnoreCase("test"))) {
+                        pi.visible = false;
+                    }
+                }
+            }
+        }
         FuncFrame frame = new FuncFrame(args);
         funcStack.push(frame);
         try {
@@ -340,57 +355,55 @@ public final class Engine {
         menuCreditInst.y = fbr[1] - 36; // dead-center vertically inside the 48px solid black bottom strip [fbr-48..fbr]
         menuCreditInst.visible = true;
 
-        // Responsive centering, scaling, safe close button, and Current button state for Unlocks (Characters / Weapons / Achievements)
+        // Safe close X button, clean Unlocks (Characters / Weapons) centering without touching achieves layer scale (keeps Achievements intact & zero shrink-flash)
         if (achLy == null) return;
+        achLy.scale = 1.0;
         boolean inChars = sec.equalsIgnoreCase("character");
         boolean inWeapons = sec.equalsIgnoreCase("weapons");
-        boolean inAch = Values.num(globals.get("menu_achieves_open")) == 1;
+        boolean inAch = sec.equalsIgnoreCase("achievements") || Values.num(globals.get("menu_achieves_open")) == 1;
         boolean inOverlay = inChars || inWeapons || inAch;
         if (!inOverlay) {
-            achLy.scale = 1.0;
             unlocksCurrentDisabled = false;
             unlocksCharsAligned = false;
             return;
         }
-        double availH = Math.max(220.0, viewH - 48.0);
-        double scale = Math.min(1.0, Math.max(0.65, availH / 415.0));
-        achLy.scale = scale;
         double[] atl = screenToLayer(achLy, 0, 0);
         double[] abr = screenToLayer(achLy, viewW, viewH);
-        double barH = 48.0 / scale;
         double aw = abr[0] - atl[0];
-        double ah = (abr[1] - barH) - atl[1];
+        double availH = Math.max(220.0, (abr[1] - 48.0) - atl[1]);
         double cx = (atl[0] + abr[0]) * 0.5;
-        double cy = atl[1] + ah * 0.5;
+        double cy = atl[1] + availH * 0.5;
 
-        // Keep background (t654) filling the usable overlay area above the bottom copyright bar
-        List<GameData.Inst> bgs = data.types.get(654).live;
-        for (int k = 0; k < bgs.size(); k++) {
-            GameData.Inst bg = bgs.get(k);
-            if (bg.dead || bg.layer != achLy || bg.x < -500) continue;
-            bg.x = cx; bg.y = cy; bg.w = aw + 8.0; bg.h = ah + 4.0;
-        }
-        // Keep Close X button (t656, 65x64, hot 0.89,0.11) comfortably inside the top-right safe inset
+        // Keep Close X button (t656, 65x64, hot 0.89,0.11) comfortably inside the top-right screen margin in all 3 screens
         List<GameData.Inst> closes = data.types.get(656).live;
         for (int k = 0; k < closes.size(); k++) {
             GameData.Inst xbtn = closes.get(k);
             if (xbtn.dead || xbtn.layer != achLy) continue;
-            xbtn.x = abr[0] - 18.0;
-            xbtn.y = atl[1] + 16.0;
+            xbtn.x = abr[0] - 12.0;
+            xbtn.y = atl[1] + 12.0;
         }
 
         if (inChars || inWeapons) {
+            // Keep Unlocks background (t654 with v0==2) neatly sized above the 48px bottom copyright strip
+            List<GameData.Inst> bgs = data.types.get(654).live;
+            for (int k = 0; k < bgs.size(); k++) {
+                GameData.Inst bg = bgs.get(k);
+                if (bg.dead || bg.layer != achLy || bg.x < -500) continue;
+                if (bg.vars != null && bg.vars.length > 0 && (int) Values.num(bg.vars[0]) == 2) {
+                    bg.x = cx; bg.y = cy; bg.w = aw + 6.0; bg.h = availH + 4.0;
+                }
+            }
             // Center description text (t677)
             List<GameData.Inst> descs = data.types.get(677).live;
             for (int k = 0; k < descs.size(); k++) {
                 GameData.Inst dt = descs.get(k);
                 if (dt.dead || dt.layer != achLy) continue;
-                dt.w = Math.min(540.0, aw - 48.0);
+                dt.w = Math.min(520.0, aw - 48.0);
                 dt.x = cx;
-                dt.y = cy + 44.0;
+                dt.y = inChars ? (cy + 34.0) : (cy + 50.0);
                 dt.halign = 1;
             }
-            // Center Select/Current button (t623 v0==228) and enforce disabled look & click lock whenever viewing the equipped character
+            // Center Select/Current button (t623 v0==228), align its label (t408 v0==1) to exact ImagePoint 1, and enforce Current disabled lock
             GameData.Inst selFrame = null;
             List<GameData.Inst> frames = data.types.get(734).live;
             for (int k = 0; k < frames.size(); k++) {
@@ -404,12 +417,13 @@ public final class Engine {
             unlocksCurrentDisabled = isCurrent;
             List<GameData.Inst> btns = data.types.get(623).live;
             GameData.Inst selectBtn = null;
+            double btnY = Math.min(cy + 104.0, (abr[1] - 48.0) - 24.0);
             for (int k = 0; k < btns.size(); k++) {
                 GameData.Inst b = btns.get(k);
                 if (!b.dead && b.layer == achLy && b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
                     selectBtn = b;
                     b.x = cx;
-                    b.y = cy + 128.0;
+                    b.y = btnY;
                     b.opacity = isCurrent ? 0.45 : 1.0;
                 }
             }
@@ -418,8 +432,8 @@ public final class Engine {
                 GameData.Inst lb = labels.get(k);
                 if (lb.dead || lb.layer != achLy) continue;
                 if (selectBtn != null && lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == 1) {
-                    lb.x = selectBtn.x;
-                    lb.y = selectBtn.y;
+                    lb.x = lib.imagePoint(selectBtn, 1, true);
+                    lb.y = lib.imagePoint(selectBtn, 1, false);
                     lb.opacity = isCurrent ? 0.45 : 1.0;
                 }
             }
@@ -436,16 +450,16 @@ public final class Engine {
                 }
                 if (cnt > 0) {
                     double dx = cx - (minX + maxX) * 0.5;
-                    double dy = (cy - 74.0) - (sumY / cnt);
+                    double dy = Math.max(atl[1] + 54.0, cy - 58.0) - (sumY / cnt);
                     if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
                         for (int k = 0; k < wpns.size(); k++) { GameData.Inst w = wpns.get(k); if (!w.dead && w.layer == achLy) { w.x += dx; w.y += dy; } }
                         for (int k = 0; k < frames.size(); k++) { GameData.Inst fr = frames.get(k); if (!fr.dead && fr.layer == achLy) { fr.x += dx; fr.y += dy; } }
                     }
                 }
                 List<GameData.Inst> strips = data.types.get(825).live;
-                for (int k = 0; k < strips.size(); k++) { GameData.Inst st = strips.get(k); if (!st.dead && st.layer == achLy) { st.x = cx; st.y = cy; st.w = aw; st.h = ah; } }
+                for (int k = 0; k < strips.size(); k++) { GameData.Inst st = strips.get(k); if (!st.dead && st.layer == achLy) { st.x = cx; st.y = cy; st.w = aw; st.h = availH; } }
             } else if (inChars) {
-                // One-time clean alignment of the 15-character horizontal carousel so Char 1 starts inside the left safe margin and scrolls cleanly to Char 15
+                // Align the 15-character carousel immediately upon creation (zero post-wait jump) so Char 1 starts cleanly inside the left margin and scrolls smoothly to Char 15
                 List<GameData.Inst> chars = data.types.get(595).live;
                 GameData.Inst strip = null;
                 List<GameData.Inst> strips = data.types.get(825).live;
@@ -459,47 +473,50 @@ public final class Engine {
                     sumY += ch.y; liveChars++;
                 }
                 if (liveChars >= 10 && strip != null && !unlocksCharsAligned) {
-                    // Wait until Menu_Events has pinned t595 to t825 (after its 0.1s wait)
-                    boolean anyPinned = false;
-                    for (int k = 0; k < chars.size(); k++) {
-                        GameData.Inst ch = chars.get(k);
-                        if (ch.dead || ch.layer != achLy) continue;
-                        double[] pin = ch.beh.get("Pin");
-                        if (pin != null && pin.length > 0 && (int) pin[0] == strip.uid) { anyPinned = true; break; }
-                    }
-                    if (anyPinned) {
-                        double targetLeft = atl[0] + 68.0;
-                        double targetY = cy - 78.0;
-                        double dx = targetLeft - minX;
-                        double dy = targetY - (sumY / liveChars);
-                        for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
-                        for (int k = 0; k < frames.size(); k++) { GameData.Inst fr = frames.get(k); if (!fr.dead && fr.layer == achLy) { fr.x += dx; fr.y += dy; } }
-                        double span = Math.max(0.0, maxX - minX);
-                        double travel = Math.max(0.0, span - Math.max(100.0, aw - 136.0));
-                        double[] tlT = screenToLayer(testLy != null ? testLy : achLy, 0, 0);
-                        double[] brT = screenToLayer(testLy != null ? testLy : achLy, viewW, viewH);
-                        strip.x = tlT[0];
-                        strip.y = cy;
-                        strip.h = ah;
-                        strip.w = 2.0 * ((brT[0] - tlT[0]) + travel);
-                        lib.refreshPinsTo(strip);
-                        unlocksCharsAligned = true;
-                    }
+                    double targetLeft = atl[0] + 68.0;
+                    double targetY = Math.max(atl[1] + 62.0, cy - 68.0);
+                    double dx = targetLeft - minX;
+                    double dy = targetY - (sumY / liveChars);
+                    for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
+                    for (int k = 0; k < frames.size(); k++) { GameData.Inst fr = frames.get(k); if (!fr.dead && fr.layer == achLy) { fr.x += dx; fr.y += dy; } }
+                    double span = Math.max(0.0, maxX - minX);
+                    double travel = Math.max(0.0, span - Math.max(100.0, aw - 136.0));
+                    double[] tlT = screenToLayer(testLy != null ? testLy : achLy, 0, 0);
+                    double[] brT = screenToLayer(testLy != null ? testLy : achLy, viewW, viewH);
+                    strip.x = tlT[0];
+                    strip.y = cy;
+                    strip.h = availH;
+                    strip.w = 2.0 * ((brT[0] - tlT[0]) + travel);
+                    lib.refreshPinsTo(strip);
+                    unlocksCharsAligned = true;
                 }
             }
         }
     }
-    /** Hides pad chrome (t603/t607/t430/t606) during Draw_pad's 0.1s pre-load wait so Local Map & colored minimap appear cleanly in one frame without black flash. */
+    /** Keeps invisible minimap pin anchor (t513, dark 320x30 strip sitting behind LOCAL MAP title) hidden so it never flashes black through t603's fade-in, and syncs pad tabs/close opacity with t603. */
     private void syncMapPadUi() {
         if (layout == null || !layout.name.equals("Map")) return;
-        boolean ready = Values.num(globals.get("Pad_on")) != 0;
-        int[] padTypes = { 603, 607, 430, 606 };
-        for (int ti = 0; ti < padTypes.length; ti++) {
-            List<GameData.Inst> list = data.types.get(padTypes[ti]).live;
+        // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; hiding it eliminates the dark box flash behind the "LOCAL MAP" title during t603's 0.2s FadeIn
+        List<GameData.Inst> draggers = data.types.get(513).live;
+        for (int k = 0, n = draggers.size(); k < n; k++) {
+            GameData.Inst dr = draggers.get(k);
+            if (!dr.dead) dr.visible = false;
+        }
+        GameData.Inst pad = null;
+        List<GameData.Inst> pads = data.types.get(603).live;
+        for (int k = 0, n = pads.size(); k < n; k++) {
+            GameData.Inst p = pads.get(k);
+            if (!p.dead && p.layer != null && p.layer.name.equalsIgnoreCase("GUI_elements")) { pad = p; break; }
+        }
+        if (pad == null) return;
+        double padOp = pad.opacity;
+        int[] padChrome = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 700, 794 };
+        for (int ti = 0; ti < padChrome.length; ti++) {
+            List<GameData.Inst> list = data.types.get(padChrome[ti]).live;
             for (int k = 0, n = list.size(); k < n; k++) {
                 GameData.Inst in = list.get(k);
                 if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
-                in.visible = ready;
+                in.opacity = padOp;
             }
         }
     }
@@ -1268,19 +1285,12 @@ public final class Engine {
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
         if (pendingSave != null) {                                              // System: Save / Load state run at the end of the tick, like the original runtime
             String slot = pendingSave; pendingSave = null; trace.add("SAVE " + slot + " tick " + tickCount + " layout " + layout.name + " level_loading=" + globals.get("level_loading") + " sav_checked=" + globals.get("sav_checked") + " t85=" + data.types.get(85).live.size() + " t736=" + data.types.get(736).live.size());
-            boolean exitToMenu = layout != null && layout.name.equals("Map") && Values.num(globals.get("saveandexit")) == 1;
             try {
                 byte[] b = saveStateBytes();
                 if (stateStore != null) stateStore.put(slot, b);
-                if (exitToMenu) {
-                    // Clean, instant transition back to Main Menu after saving — avoids OnSaveComplete's gui_scale=1 HUD blow-up and black banner flash
-                    if (audio != null) audio.stopAll();
-                    globals.put("saveandexit", 0.0);
-                    callFunction("Restart_game");
-                    if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
-                } else {
-                    fire(-1, "system.cnds.OnSaveComplete", null);
-                }
+                fire(-1, "system.cnds.OnSaveComplete", null);
+                // Immediately snap pinned loader city (t655) to sky (t659) on frame 0 of Go-to-menu so the dark city strip never flashes at the bottom before sliding down smoothly
+                lib.updatePins();
             }
             catch (java.io.IOException ex) { fire(-1, "system.cnds.OnSaveFailed", null); }
         }
