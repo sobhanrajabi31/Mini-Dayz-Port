@@ -360,7 +360,12 @@ public final class Lib {
             case "system.acts.Wait": e.addWait(n(a[0]), ev, e.curActIndex + 1); return true;
             case "system.acts.SetGroupActive": e.setGroup(s(a[0]), i(a[1])); return false;
             case "system.acts.SetLayerVisible": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.visible = i(a[1]) != 0; return false;
-            case "system.acts.SetLayerScale": { String nm = s(a[0]); double v = n(a[1]); for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(nm)) l.scale = v > 0 ? v * GUI_EXTRA : 1; return false; }
+            case "system.acts.SetLayerScale": {
+                if (e.layout != null && e.layout.name.equals("Map") && Values.num(e.globals.get("saveandexit")) == 1) return false;
+                String nm = s(a[0]); double v = n(a[1]);
+                for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(nm)) l.scale = v > 0 ? v * GUI_EXTRA : 1;
+                return false;
+            }
             // ---- function plugin
             case "Function.acts.CallFunction": {
                 if (e.fnCalls != null) { Integer fc = e.fnCalls.get(s(a[0])); e.fnCalls.put(s(a[0]), fc == null ? 1 : fc + 1); }
@@ -2170,6 +2175,25 @@ public final class Lib {
         }
     }
     /** Pinned objects follow the object they were pinned to (runs after all movement, twice for pin chains). */
+    /** Refreshes stored Pin relative offsets for all instances currently pinned to target (after programmatic UI alignment). */
+    void refreshPinsTo(GameData.Inst target) {
+        if (target == null) return;
+        for (GameData.Type t : e.pinTypes) {
+            for (int k = 0; k < t.live.size(); k++) {
+                GameData.Inst in = t.live.get(k);
+                if (in.dead) continue;
+                for (int b = 0; b < t.bk.length; b++) {
+                    if (t.bk[b] != Engine.K_PIN) continue;
+                    double[] p = in.beh.get(t.behaviors.get(b));
+                    if (p == null || p.length < 7 || (int) p[0] != target.uid) continue;
+                    p[2] = in.x - target.x; p[3] = in.y - target.y;
+                    p[4] = in.angle - target.angle;
+                    p[5] = Math.hypot(p[2], p[3]);
+                    p[6] = Math.atan2(p[3], p[2]) - target.angle;
+                }
+            }
+        }
+    }
     void updatePins() {
         for (int pass = 0; pass < 3; pass++)
             for (GameData.Type t : e.pinTypes) for (int b = 0; b < t.bk.length; b++) {

@@ -8,6 +8,17 @@ Versioning scheme:
 
 ---
 
+## [1.2.3] - 2026-12-06
+
+### Fixed
+- **Local Map Black Frame Flicker (`Engine.syncMapPadUi` & end-of-tick `updatePins`):** Synchronized pinned minimap tiles (`t512`) immediately after `Pad_load_page` moves `t513` (`minimap_dragger`) and kept pad chrome (`t603`, `t607`, `t430`, `t606`) hidden during `Draw_pad`'s `0.1s` pre-load wait so opening the Map displays the full colored Local Map cleanly in one frame with zero black flash.
+- **Unlocks `Current` Button Re-Enabling on Character Switch (`Engine.syncMenuUi` & `touchDown`):** Enforced consistent disabled opacity (`45%`) on both the `Current` button (`t623`) and its label (`t408`) whenever viewing the currently equipped character (even after switching to another character and returning) and blocked tap/click activation while disabled.
+- **Unlocks Screen Alignment, Scaling & Close `X` Fit (`Engine.syncMenuUi` & `Lib.refreshPinsTo`):** Added responsive viewport scaling on the `achieves` layer, pulled the Close `X` button (`t656`) safely inside screen margins (`18px`/`16px` inset), centered Weapon cards (`t850`), description text (`t677`), and `Select`/`Current` buttons cleanly, and aligned the 15-character scrollable carousel (`t825`/`t595`) so Character 1 starts cleanly on-screen and scrolls smoothly without jumping off the left edge.
+- **In-Game "Go to menu" Stretched HUD & Black Banner Flash (`Engine.tick` & `Lib.java`):** Blocked `gui_scale = 1` HUD blow-up during `saveandexit` and transitioned directly via `Restart_game` right after saving state cleanly to disk, eliminating the millisecond stretched-HUD and black-bar glitch.
+- **Main Menu Copyright Footer Alignment & Persistence (`Engine.syncMenuUi`):** Moved the copyright footer onto the topmost `test` layer, raised it to vertical dead-center inside the bottom 48px black bar (`br[1] - 36`), and kept it visible across all Main Menu sub-menus (Settings, Unlocks, Modes) until entering gameplay.
+
+---
+
 ## [1.2.2] - 2026-12-06
 
 ### Added
