@@ -73,10 +73,24 @@ public final class LibGdxGfx implements Gfx {
         Texture t = textures.get(file);
         if (t == null && !textures.containsKey(file)) {
             try {
-                FileHandle fh = Gdx.files.internal(file);
-                if (fh.exists()) {
-                    t = new Texture(fh, false);
-                    t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                int hueIdx = file != null ? file.indexOf("#hue") : -1;
+                if (hueIdx > 0) {
+                    String baseFile = file.substring(0, hueIdx);
+                    double hueDelta = Double.parseDouble(file.substring(hueIdx + 4)) / 100.0;
+                    FileHandle fh = Gdx.files.internal(baseFile);
+                    if (fh.exists()) {
+                        Pixmap pm = new Pixmap(fh);
+                        shiftPixmapHue(pm, hueDelta);
+                        t = new Texture(pm, false);
+                        t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                        pm.dispose();
+                    }
+                } else {
+                    FileHandle fh = Gdx.files.internal(file);
+                    if (fh.exists()) {
+                        t = new Texture(fh, false);
+                        t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                    }
                 }
             } catch (Exception ex) {
                 Gdx.app.error("MiniDayZ", "Texture load failed: " + file, ex);
@@ -85,6 +99,53 @@ public final class LibGdxGfx implements Gfx {
             textures.put(file, t);
         }
         return t;
+    }
+
+    /** Applies Construct 2 AdjustHSL hue shift (delta in 0..1 cycles) to a small Pixmap (e.g. SpriteFont2 heat sheet). */
+    private static void shiftPixmapHue(Pixmap pm, double hueDelta) {
+        pm.setBlending(Pixmap.Blending.None);
+        int w = pm.getWidth(), h = pm.getHeight();
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int rgba = pm.getPixel(x, y);
+                int a = rgba & 0xFF;
+                if (a == 0) continue;
+                double r = ((rgba >>> 24) & 0xFF) / 255.0;
+                double g = ((rgba >>> 16) & 0xFF) / 255.0;
+                double b = ((rgba >>> 8) & 0xFF) / 255.0;
+                double max = Math.max(r, Math.max(g, b));
+                double min = Math.min(r, Math.min(g, b));
+                double l = (max + min) * 0.5;
+                if (max != min) {
+                    double d = max - min;
+                    double s = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+                    double hue;
+                    if (max == r) hue = (g - b) / d + (g < b ? 6.0 : 0.0);
+                    else if (max == g) hue = (b - r) / d + 2.0;
+                    else hue = (r - g) / d + 4.0;
+                    hue = (hue / 6.0 + hueDelta) % 1.0;
+                    if (hue < 0) hue += 1.0;
+                    double q = l < 0.5 ? l * (1.0 + s) : l + s - l * s;
+                    double p = 2.0 * l - q;
+                    r = hue2rgb(p, q, hue + 1.0 / 3.0);
+                    g = hue2rgb(p, q, hue);
+                    b = hue2rgb(p, q, hue - 1.0 / 3.0);
+                }
+                int nr = Math.max(0, Math.min(255, (int) Math.round(r * 255.0)));
+                int ng = Math.max(0, Math.min(255, (int) Math.round(g * 255.0)));
+                int nb = Math.max(0, Math.min(255, (int) Math.round(b * 255.0)));
+                pm.drawPixel(x, y, (nr << 24) | (ng << 16) | (nb << 8) | a);
+            }
+        }
+    }
+
+    private static double hue2rgb(double p, double q, double t) {
+        if (t < 0) t += 1.0;
+        if (t > 1) t -= 1.0;
+        if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+        if (t < 0.5) return q;
+        if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        return p;
     }
 
     @Override public int imageWidth(String file) {

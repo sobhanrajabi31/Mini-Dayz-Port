@@ -53,6 +53,8 @@ public final class GameData {
         }
         // Text
         public String text, font, color; public int halign, valign, lineOffset;
+        // SpriteFont2
+        public int sfCharW, sfCharH, sfCharSpace, sfLineH; public double sfScale = 1.0, sfHueShift; public String sfCharset;
         // Tilemap
         public int mapW, mapH, tileW, tileH, tileXOff, tileYOff, tileXSp, tileYSp; public int[] tiles;
         // NinePatch
@@ -174,6 +176,16 @@ public final class GameData {
                             in.text = (String) pr.get(0); in.visible = i(pr.get(1)) == 0; in.font = (String) pr.get(2);
                             in.color = String.valueOf(pr.get(3)); in.halign = i(pr.get(4)); in.valign = i(pr.get(5));
                             in.lineOffset = pr.size() > 8 ? i(pr.get(8)) : 0; break;
+                        case P_SPRITEFONT: // [charW, charH, charset, text, scale, invisible, halign, valign, hotspot, wrap, charSpace, lineHeight]
+                            in.sfCharW = i(pr.get(0)); in.sfCharH = i(pr.get(1));
+                            in.sfCharset = String.valueOf(pr.get(2));
+                            in.text = pr.size() > 3 && pr.get(3) != null ? String.valueOf(pr.get(3)) : "";
+                            in.sfScale = pr.size() > 4 ? n(pr.get(4)) : 1.0;
+                            in.visible = pr.size() <= 5 || i(pr.get(5)) == 0;
+                            in.halign = pr.size() > 6 ? i(pr.get(6)) : 0;
+                            in.valign = pr.size() > 7 ? i(pr.get(7)) : 0;
+                            in.sfCharSpace = pr.size() > 10 ? i(pr.get(10)) : 0;
+                            in.sfLineH = pr.size() > 11 ? i(pr.get(11)) : 0; break;
                         case P_TILEDBG:  in.visible = i(pr.get(0)) == 0; break;
                         case P_NINEPATCH: // [left, right, top, bottom, edges, fill, invisible, ?, seamless]
                             in.mL = i(pr.get(0)); in.mR = i(pr.get(1)); in.mT = i(pr.get(2)); in.mB = i(pr.get(3));

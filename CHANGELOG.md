@@ -8,6 +8,24 @@ Versioning scheme:
 
 ---
 
+## [1.2.4] - 2026-12-06
+
+### Added
+- **HUD `SpriteFont2` Renderer (`GameData`, `LayoutRenderer`, `LibGdxGfx`, `Lib`):** Implemented full Construct 2 `SpriteFont2` (`P_SPRITEFONT = 13`) glyph-sheet parsing and rendering for the HUD temperature indicator (`t746` / `gui_heat_text.png`) and radiation indicator (`t877` / `gui_radiation_text.png`), including `AdjustHSL` hue-shift support (`#hue50`) so positive heat values (`+`) render in warm orange while cold values (`-`) render in icy blue.
+- **Z-Order Placement (`Sprite.acts.ZMoveToObject` in `Lib.java`):** Implemented authentic in-front / behind Z-ordering relative to a target object so Achievement card backgrounds (`t272`) properly layer behind their medal icons (`t922`).
+
+### Fixed
+- **Achievements Click-Through & Vanishing Menu Bug (`Engine.java`):** Fixed a severe bug where hidden/delayed Main Menu buttons on `menu_elements` could sit directly behind the Achievements lock column (allowing lock taps to accidentally trigger `Start New Game`) and leave `menu_achieves_open` stuck at `1` across layout transitions (causing all menus to disappear when re-opening Achievements). Now `startLayout("Menu")` resets menu overlay globals, `menu_elements` is hidden and cleaned while Achievements/Characters/Weapons overlays are open, delayed `menu_draw_main` timers and rapid Close `X` (`t656`) transition taps are guarded, and `syncMenuUi` auto-heals any stale `menu_achieves_open` state.
+- **Achievements Left-Panel Text Overlap (`TextLayout.estimate` & `Engine.syncMenuUi`):** Fixed `TextHeight` estimation to account for real word-wrapped lines against `in.w` (and cached rendered lines), eliminating the overlap where `Overall stats` (`t355`) and its counters (`t362`) rendered on top of the Achievement description paragraph (`t354`).
+- **Achievements Titles Showing `"(2)"` (`Engine.eval` `X_COND`):** Fixed ternary conditional evaluation (`X_COND`) to treat non-empty strings as truthy (matching JavaScript / Construct 2 semantics), restoring all real localized Achievement titles instead of falling through to `"(2)"`.
+- **Broken `LocalStorage.CheckItemExists` (`Lib.java`):** Fixed `LocalStorage.acts.CheckItemExists` to populate `pendingItem` (`ItemValue`) with the checked key's stored value (matching Construct 2), stopping stale values like `Survive_time` from corrupting `Player_skin_type` and `achieves` loads.
+
+### Changed
+- **All Characters & Weapons Unlocked by Default (`Engine.ensureAllUnlocksAndValidSkin` & `Lib.usePersist`):** Removed lock gates on all 15 playable characters (`char_4..15`) and all 5 unlockable firearms (`MAC-10`, `Saiga-12`, `AUG`, `SV-98`, `VSS`) so any character can be chosen right away and all 5 firearms spawn naturally in Survival world loot tables according to native rarity and difficulty.
+- **Deferred Special Game Modes (`Engine.syncMenuUi` & `touchDown`):** Disabled and dimmed the Special Game Modes button (`t623 v0==1001`) in the New Game menu so focus stays 100% on completing and bug-fixing the core Survival mode first; Special Game Modes will be built cleanly on top of the finalized Survival base later.
+
+---
+
 ## [1.2.3] - 2026-12-06
 
 ### Fixed

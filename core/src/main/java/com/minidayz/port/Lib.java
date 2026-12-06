@@ -17,9 +17,17 @@ public final class Lib {
     public Persist persist;
     public void usePersist(Persist p) {
         persist = p; storage.putAll(p.all());
-        // defaults of this port: the tutorial is removed (map is available at once) and the on-screen joystick is the control scheme
-        String[][] defs = {{"Tutorial_map_finished", "1"}, {"gamesav_tutorial", "1"}, {"CONTROLS", "STICK"}};
+        // defaults of this port: tutorial skipped, joystick enabled, and all characters (1..15) + weapons unlocked by default
+        String[][] defs = {
+            {"Tutorial_map_finished", "1"}, {"gamesav_tutorial", "1"}, {"CONTROLS", "STICK"},
+            {"Characters_unlocks", "1"}, {"char_update_avalible", "0"}, {"wpn_update_avalible", "0"}
+        };
         for (String[] d : defs) if (!storage.containsKey(d[0])) { storage.put(d[0], d[1]); p.put(d[0], d[1]); }
+        String[] unlockKeys = {
+            "char_4", "char_5", "char_6", "char_7", "char_8", "char_9", "char_10", "char_11", "char_12", "char_13", "char_14", "char_15",
+            "mac10_unlock", "saiga12_unlock", "aug_unlock", "sv98_unlock", "vss_unlock"
+        };
+        for (String k : unlockKeys) if (!"1".equals(storage.get(k))) { storage.put(k, "1"); p.put(k, "1"); }
     }
     public final Map<String, Integer> deferred = new TreeMap<String, Integer>();   // audio / cursor / etc.: accepted, no effect yet
     private final IdentityHashMap<Cnd, double[]> condState = new IdentityHashMap<Cnd, double[]>();
@@ -378,7 +386,15 @@ public final class Lib {
             case "LocalStorage.acts.RemoveItem": storage.remove(s(a[0])); if (persist != null) persist.remove(s(a[0])); return false;
             case "LocalStorage.acts.ClearStorage": storage.clear(); if (persist != null) persist.clear(); pendingItem = ""; e.fire(act.objType, "LocalStorage.cnds.OnCleared", null); return false;
             case "LocalStorage.acts.GetItem": { String v = storage.get(s(a[0])); pendingItem = v == null ? "" : v; e.fire(act.objType, "LocalStorage.cnds.OnItemGet", null, s(a[0])); return false; }
-            case "LocalStorage.acts.CheckItemExists": e.trace.add("CheckItemExists " + s(a[0]) + " -> " + storage.containsKey(s(a[0]))); e.fire(act.objType, storage.containsKey(s(a[0])) ? "LocalStorage.cnds.OnItemExists" : "LocalStorage.cnds.OnItemMissing", null, s(a[0])); return false;
+            case "LocalStorage.acts.CheckItemExists": {
+                String k = s(a[0]);
+                boolean ex = storage.containsKey(k);
+                String v = ex ? storage.get(k) : null;
+                pendingItem = v == null ? "" : v;
+                e.trace.add("CheckItemExists " + k + " -> " + ex);
+                e.fire(act.objType, ex ? "LocalStorage.cnds.OnItemExists" : "LocalStorage.cnds.OnItemMissing", null, k);
+                return false;
+            }
             // ---- audio / cursor / browser: accepted, handled in a later phase (no effect yet)
             case "AJAX.acts.RequestFile": {                                      // bundled local file only
                 String path = s(a[1]); String text = e.assets == null ? null : e.assets.readText(path);
@@ -446,7 +462,7 @@ public final class Lib {
             case "Sprite.acts.StopAnim": if (in != null) in.animStopped = true; return false;
             case "Sprite.acts.SetAnimSpeed": if (in != null) in.animSpeed = n(a[0]); return false;
             case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
-            case "Sprite.acts.SetEffectEnabled": case "Sprite.acts.ZMoveToObject": defer(fn); return false;
+            case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
             case "system.acts.SetLayerForceOwnTexture": case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
             case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
@@ -617,7 +633,17 @@ public final class Lib {
             case "MoveToTop": in.layer.insts.remove(in); in.layer.insts.add(in); return false;
             case "MoveToBottom": in.layer.insts.remove(in); in.layer.insts.add(0, in); return false;
             case "MoveToLayer": { for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { in.layer.insts.remove(in); l.insts.add(in); in.layer = l; } return false; }
-            case "ZMoveToObject": return false;
+            case "ZMoveToObject": {
+                int where = i(a[0]); // 0 = in front of object, 1 = behind object
+                GameData.Inst other = first(e.data.types.get(i(a[1])));
+                if (other == null || other == in || other.dead || other.layer == null || in.layer == null) return false;
+                in.layer.insts.remove(in);
+                in.layer = other.layer;
+                int oi = other.layer.insts.indexOf(other);
+                if (oi < 0) other.layer.insts.add(in);
+                else other.layer.insts.add(where == 0 ? oi + 1 : oi, in);
+                return false;
+            }
             case "SetInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = in.vars[k] instanceof String ? (Object) s(a[1]) : (a[1] instanceof String ? (Object) s(a[1]) : (Object) n(a[1])); return false; }
             case "SetBoolInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = n(a[1]) != 0 ? 1.0 : 0.0; return false; }
             case "SetAnim": {
@@ -685,7 +711,14 @@ public final class Lib {
                 in.font = prefix + Values.numToStr(pt) + "pt " + face;
                 in.textCache = null;
                 return false; }
-            case "SetEffectEnabled": case "SetEffectParam": defer(fn); return false;
+            case "SetEffectParam": {
+                if (in.type.plugin == GameData.P_SPRITEFONT && a.length >= 3 && "AdjustHSL".equalsIgnoreCase(s(a[0])) && i(a[1]) == 0) {
+                    in.sfHueShift = n(a[2]);
+                    return false;
+                }
+                defer(fn); return false;
+            }
+            case "SetEffectEnabled": defer(fn); return false;
             case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
             case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }
             case "SetTileRange": { Tilemap.grow(in); if (in.tiles != null) Tilemap.range(in, n(a[0]), n(a[1]), n(a[2]), n(a[3]), (i(a[4]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[5])), false); return false; }

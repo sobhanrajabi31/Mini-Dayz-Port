@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="Mini DAYZ (Port v1.2.3)"
+        android:label="Mini DAYZ (Port v1.2.4)"
         android:icon="@mipmap/icon"
         android:allowBackup="false"
         android:largeHeap="true"

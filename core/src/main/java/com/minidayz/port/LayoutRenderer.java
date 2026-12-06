@@ -26,6 +26,45 @@ public final class LayoutRenderer {
         }
     }
 
+    private static void drawSpriteFont(Gfx g, GameData.Inst in, double alpha, double left, double top) {
+        if (in.type.tex == null || in.text == null || in.text.isEmpty() || in.sfCharW <= 0 || in.sfCharH <= 0 || in.sfCharset == null || in.sfCharset.isEmpty()) return;
+        String tex = in.type.tex;
+        double hue = in.sfHueShift;
+        // Preserve warm orange tint on t746 heat counter across Save/Load even if hueShift wasn't persisted
+        if (hue == 0 && in.type.index == 746 && in.text.startsWith("+")) hue = 50.0;
+        if (Math.abs(hue) >= 5.0) tex = tex + "#hue" + Math.round(hue);
+        int iw = g.imageWidth(tex);
+        if (iw <= 0) return;
+        int cols = Math.max(1, iw / in.sfCharW);
+        double sc = in.sfScale > 0 ? in.sfScale : 1.0;
+        double cw = in.sfCharW * sc;
+        double ch = in.sfCharH * sc;
+        double sp = in.sfCharSpace * sc;
+        double step = cw + sp;
+        double lineH = ch + in.sfLineH;
+        String[] lines = in.text.split("\n", -1);
+        double totalH = lines.length * lineH;
+        double y = top + (in.valign == 1 ? (in.h - totalH) * 0.5 : in.valign == 2 ? (in.h - totalH) : 0.0);
+        for (int li = 0; li < lines.length; li++) {
+            String ln = lines[li];
+            int len = ln.length();
+            if (len > 0) {
+                double lineW = len * cw + (len - 1) * sp;
+                double x = left + (in.halign == 1 ? (in.w - lineW) * 0.5 : in.halign == 2 ? (in.w - lineW) : 0.0);
+                for (int ci = 0; ci < len; ci++) {
+                    int idx = in.sfCharset.indexOf(ln.charAt(ci));
+                    if (idx >= 0) {
+                        int sx = (idx % cols) * in.sfCharW;
+                        int sy = (idx / cols) * in.sfCharH;
+                        g.sprite(tex, sx, sy, in.sfCharW, in.sfCharH, x, y, cw, ch, 0, 0, 0, alpha);
+                    }
+                    x += step;
+                }
+            }
+            y += lineH;
+        }
+    }
+
     /** Draws one nine-patch piece; zero-sized pieces are skipped. */
     private static void piece(Gfx g, String tex, int sx, int sy, int sw, int sh, double x, double y, double w, double h, double alpha) {
         if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return;
@@ -105,6 +144,9 @@ public final class LayoutRenderer {
             case GameData.P_TEXT:
                 if (!in.visible) { skippedInvisible++; return; }
                 TextLayout.draw(g, in, alpha, left, top); drawn++; return;
+            case GameData.P_SPRITEFONT:
+                if (!in.visible) { skippedInvisible++; return; }
+                drawSpriteFont(g, in, alpha, left, top); drawn++; return;
             default:
                 unsupported++; unsupportedByPlugin[t.plugin]++;
         }
