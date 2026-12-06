@@ -413,8 +413,6 @@ public final class Engine {
                 }
             }
             int equippedSkin = (int) Values.num(globals.get("Player_skin_type"));
-            boolean isCurrent = inChars && selFrame != null && selFrame.vars.length > 0 && ((int) Values.num(selFrame.vars[0]) == equippedSkin);
-            unlocksCurrentDisabled = isCurrent;
             List<GameData.Inst> btns = data.types.get(623).live;
             GameData.Inst selectBtn = null;
             double btnY = Math.min(cy + 102.0, (abr[1] - 48.0) - 26.0);
@@ -422,10 +420,41 @@ public final class Engine {
                 GameData.Inst b = btns.get(k);
                 if (!b.dead && b.layer == achLy && b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
                     selectBtn = b;
-                    b.x = cx;
-                    b.y = btnY;
-                    b.opacity = isCurrent ? 0.45 : 1.0;
+                    break;
                 }
+            }
+            // On initial open of Characters, Menu_Events highlights the equipped character without setting v1 or spawning the disabled Current button — create it immediately
+            if (inChars && selFrame == null && selectBtn == null && frames.size() >= 10) {
+                for (int k = 0; k < frames.size(); k++) {
+                    GameData.Inst fr = frames.get(k);
+                    if (!fr.dead && fr.layer == achLy && fr.vars != null && fr.vars.length > 1 && (int) Values.num(fr.vars[0]) == equippedSkin) {
+                        fr.vars[1] = 1.0;
+                        selFrame = fr;
+                        selectBtn = create(data.types.get(623), achLy.name, cx, btnY);
+                        if (selectBtn.vars != null && selectBtn.vars.length > 0) selectBtn.vars[0] = 228.0;
+                        selectBtn.opacity = 0.45;
+                        GameData.Inst lbl = create(data.types.get(408), achLy.name, lib.imagePoint(selectBtn, 1.0, true), lib.imagePoint(selectBtn, 1.0, false));
+                        if (lbl.vars != null && lbl.vars.length > 0) lbl.vars[0] = 1.0;
+                        String curTxt = "Current";
+                        GameData.Inst uiArr = firstLive(536);
+                        if (uiArr != null) {
+                            Object v = lib.objExp("Arr.exps.At", uiArr.type, uiArr, new Object[]{ 64.0 }, null);
+                            String sv = Values.str(v);
+                            if (sv != null && !sv.isEmpty() && !"0".equals(sv)) curTxt = sv;
+                        }
+                        lbl.text = curTxt;
+                        lbl.textCache = null;
+                        lbl.opacity = 0.45;
+                        break;
+                    }
+                }
+            }
+            boolean isCurrent = inChars && selFrame != null && selFrame.vars.length > 0 && ((int) Values.num(selFrame.vars[0]) == equippedSkin);
+            unlocksCurrentDisabled = isCurrent;
+            if (selectBtn != null) {
+                selectBtn.x = cx;
+                selectBtn.y = btnY;
+                selectBtn.opacity = isCurrent ? 0.45 : 1.0;
             }
             List<GameData.Inst> labels = data.types.get(408).live;
             for (int k = 0; k < labels.size(); k++) {
