@@ -17,6 +17,7 @@ Versioning scheme:
 ### Fixed
 - **Achievements Left-Panel Text Overlap (`TextLayout.estimate` & `Engine.syncMenuUi`):** Fixed `TextHeight` estimation to account for real word-wrapped lines against `in.w` (and cached rendered lines), eliminating the overlap where `Overall stats` (`t355`) and its counters (`t362`) rendered on top of the Achievement description paragraph (`t354`).
 - **Achievements Titles Showing `"(2)"` (`Engine.eval` `X_COND`):** Fixed ternary conditional evaluation (`X_COND`) to treat non-empty strings as truthy (matching JavaScript / Construct 2 semantics), restoring all real localized Achievement titles instead of falling through to `"(2)"`.
+- **Locked Characters Auto-Selected on New Game & Broken `CheckItemExists` (`Lib.java` & `Engine.validateSelectedCharacter`):** Fixed `LocalStorage.acts.CheckItemExists` to populate `pendingItem` (`ItemValue`) with the checked key's stored value (matching Construct 2), stopping stale values like `Survive_time` from corrupting `Player_skin_type`, `achieves`, and weapon unlock checks, and added a character-unlock validator so locked characters (`4..15`) can never be equipped until legitimately unlocked.
 
 ### Changed
 - **Deferred Special Game Modes (`Engine.syncMenuUi` & `touchDown`):** Disabled and dimmed the Special Game Modes button (`t623 v0==1001`) in the New Game menu so focus stays 100% on completing and bug-fixing the core Survival mode first; Special Game Modes will be built cleanly on top of the finalized Survival base later.

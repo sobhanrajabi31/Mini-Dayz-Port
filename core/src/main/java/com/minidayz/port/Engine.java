@@ -309,9 +309,30 @@ public final class Engine {
         }
         stickTouch = id;
     }
+    /** Ensures Player_skin_type is always an unlocked character (1..3 by default, or 4..15 only if unlocked) and heals stale/corrupted LocalStorage Player_skin values. */
+    private void validateSelectedCharacter() {
+        int skin = (int) Math.round(Values.num(globals.get("Player_skin_type")));
+        boolean unlocked = skin >= 1 && skin <= 3;
+        if (skin >= 4 && skin <= 15) {
+            boolean unlockedGlobal = Values.num(globals.get("char_unlock_" + skin)) != 0;
+            boolean unlockedStore = "1".equals(lib.storage.get("char_" + skin));
+            unlocked = unlockedGlobal || unlockedStore;
+        }
+        if (!unlocked) {
+            skin = 1;
+            String stored = lib.storage.get("Player_skin");
+            if (stored != null && !"1".equals(stored)) {
+                lib.storage.put("Player_skin", "1");
+                if (lib.persist != null) lib.persist.put("Player_skin", "1");
+            }
+        }
+        globals.put("Player_skin_type", (double) skin);
+    }
+
     /** Updates Main Menu version badge, persistent centered bottom copyright footer, and responsive Unlocks/Achievements layout & Current button state. */
     private void syncMenuUi() {
         if (layout == null || !layout.name.equals("Menu")) return;
+        validateSelectedCharacter();
         GameData.Layer ul = null, testLy = null, achLy = null;
         for (int k = 0; k < layout.layers.size(); k++) {
             GameData.Layer ly = layout.layers.get(k);
@@ -1302,6 +1323,7 @@ public final class Engine {
         linkContainers();
         scrollX = data.designW / 2.0; scrollY = data.designH / 2.0;
         active.clear(); activate(layout.sheet);
+        if ("Map".equals(layout.name)) validateSelectedCharacter();
         lib.initLayoutInstances();
         elseRan = false;
         fire(-1, "system.cnds.OnLayoutStart", null);

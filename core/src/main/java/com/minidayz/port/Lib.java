@@ -378,7 +378,15 @@ public final class Lib {
             case "LocalStorage.acts.RemoveItem": storage.remove(s(a[0])); if (persist != null) persist.remove(s(a[0])); return false;
             case "LocalStorage.acts.ClearStorage": storage.clear(); if (persist != null) persist.clear(); pendingItem = ""; e.fire(act.objType, "LocalStorage.cnds.OnCleared", null); return false;
             case "LocalStorage.acts.GetItem": { String v = storage.get(s(a[0])); pendingItem = v == null ? "" : v; e.fire(act.objType, "LocalStorage.cnds.OnItemGet", null, s(a[0])); return false; }
-            case "LocalStorage.acts.CheckItemExists": e.trace.add("CheckItemExists " + s(a[0]) + " -> " + storage.containsKey(s(a[0]))); e.fire(act.objType, storage.containsKey(s(a[0])) ? "LocalStorage.cnds.OnItemExists" : "LocalStorage.cnds.OnItemMissing", null, s(a[0])); return false;
+            case "LocalStorage.acts.CheckItemExists": {
+                String k = s(a[0]);
+                boolean ex = storage.containsKey(k);
+                String v = ex ? storage.get(k) : null;
+                pendingItem = v == null ? "" : v;
+                e.trace.add("CheckItemExists " + k + " -> " + ex);
+                e.fire(act.objType, ex ? "LocalStorage.cnds.OnItemExists" : "LocalStorage.cnds.OnItemMissing", null, k);
+                return false;
+            }
             // ---- audio / cursor / browser: accepted, handled in a later phase (no effect yet)
             case "AJAX.acts.RequestFile": {                                      // bundled local file only
                 String path = s(a[1]); String text = e.assets == null ? null : e.assets.readText(path);
