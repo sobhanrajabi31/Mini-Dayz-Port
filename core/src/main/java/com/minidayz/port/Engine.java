@@ -72,6 +72,11 @@ public final class Engine {
     void setCurrentReturnValue(Object v) { FuncFrame f = funcStack.peek(); if (f != null) f.retVal = v; else topReturnValue = v; }
     Object getLastReturnValue() { FuncFrame f = funcStack.peek(); return f != null ? f.lastChildRetVal : topReturnValue; }
     void invokeFunction(int fnObjType, String name, Object[] args) {
+        // Special Game Modes are deferred until the core Survival base is complete
+        if (layout != null && layout.name.equals("Menu") && "menu_draw_new_game_gamemode".equalsIgnoreCase(name)) {
+            callFunction("menu_draw_new");
+            return;
+        }
         // Hide in-game pause menu immediately when clear_pause_menu is called (avoid 0.1s empty menu panel flash while Wait(0.1) absorbs tap)
         if (layout != null && layout.name.equals("Map") && "clear_pause_menu".equalsIgnoreCase(name)) {
             int[] pauseTypes = { 654, 408, 633, 846, 431, 720, 721, 623 };
@@ -113,10 +118,12 @@ public final class Engine {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
         // Block disabled Main Menu buttons: Special Game Modes (v0==1001, deferred until Survival base is complete) & Current character (v0==228)
+        // Iterate live instances directly (not picked/SOL, which may be stale between ticks)
         if (layout != null && layout.name.equals("Menu")) {
-            List<GameData.Inst> mHits = hits(data.types.get(623), sx, sy);
-            for (int k = 0; k < mHits.size(); k++) {
-                GameData.Inst b = mHits.get(k);
+            List<GameData.Inst> mBtns = data.types.get(623).live;
+            for (int k = 0; k < mBtns.size(); k++) {
+                GameData.Inst b = mBtns.get(k);
+                if (!hit(b, sx, sy)) continue;
                 int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
                 if (bid == 1001 || (unlocksCurrentDisabled && bid == 228)) {
                     t.tap = false;
