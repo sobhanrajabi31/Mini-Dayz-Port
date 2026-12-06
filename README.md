@@ -30,7 +30,7 @@ The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 we
 This repository uses semantic-style versioning tailored to the port roadmap:
 
 - **`1.0.x`** — Core native runtime foundation, rendering, map generation, controls, and inventory parity.
-- **`1.2.x`** *(Current)* — Full audio parity, UI/Menu polish, HUD SpriteFont2 & Special Modes selector, particle effects, night lighting FBO, and WebGL shader effects.
+- **`1.2.x`** *(Current)* — Full audio parity, UI/Menu polish, HUD SpriteFont2, particle effects, night lighting FBO, and WebGL shader effects for the core Survival experience.
 - **`1.1.x`** — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
@@ -108,11 +108,11 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] **Hotfix (`1.2.1`):** Wolf wall-LOS gating, outdoor NPC building-clearance spawning, iterative tree/vehicle overlap resolution, viewport-wide obstacle depth sorting & automated CI run/artifact cleanup
 - [x] **QoL & Visuals (`1.2.2`):** Direct ground-ammo loading onto pistols & rifles (`pickpile`), universal non-building obstacle depth sorting & vertical fence seam fix
 - [x] **Stage 2 (`1.2.3`):** Menu, Unlocks & Map UI Polish — Zero-flicker Local Map open, Unlocks `Current` button lock, responsive Unlocks centering/Close `X` safe inset, clean "Go to menu" transition & persistent vertically-centered Menu copyright footer
-- [x] **Stage 3 (`1.2.4`):** HUD SpriteFont2 & Special Modes Selector — Temperature (`gui_heat_text` with warm/cold HSL hue) & Radiation (`gui_radiation_text`) renderers + interactive 8-mode dropdown (`List` `t907` in New Game → Special Modes) + `Sprite.acts.ZMoveToObject`
+- [x] **Stage 3 (`1.2.4`):** HUD SpriteFont2 & Achievements Polish — Temperature (`gui_heat_text` with warm/cold HSL hue) & Radiation (`gui_radiation_text`) renderers, `Sprite.acts.ZMoveToObject`, wrapped `TextHeight` overlap fix, `X_COND` Achievement title fix, and temporary lock on Special Game Modes until core Survival is complete
 - [ ] **Stage 4 (`1.2.5`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
 - [ ] **Stage 5 (`1.2.6`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
 - [ ] **Stage 6 (`1.2.7`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
-- [ ] **Stage 7 (`1.2.8`):** Stability, Save/Load v4 & Performance Polish — Full particle/effect state persistence, TextBox/input cleanup, battery/frame-pacing tuning & final 100% vanilla parity verification
+- [ ] **Stage 7 (`1.2.8`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
 - [ ] **Stage 8+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1
 
 ---

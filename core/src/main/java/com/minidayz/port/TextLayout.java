@@ -21,13 +21,42 @@ public final class TextLayout {
         return 0xFF000000;
     }
 
-    /** Approximate text size (width of the longest line, height of all lines) without a graphics context. */
+    /** Word-wrapped text size (width of the longest wrapped line, total wrapped height) matching Construct 2 TextWidth/TextHeight. */
     public static double[] estimate(GameData.Inst in) {
+        if (in == null) return new double[]{0, 0};
         double pt = 12; boolean bold = false;
         if (in.font != null) for (String t : in.font.split(" ")) { if (t.endsWith("pt")) { try { pt = Double.parseDouble(t.substring(0, t.length() - 2)); } catch (RuntimeException e) { } break; } if (t.equals("bold")) bold = true; }
-        double px = pt / 72.0 * 96.0; double w = 0; String[] ls = (in.text == null ? "" : in.text).split("\n", -1);
-        for (String l : ls) w = Math.max(w, l.length() * px * (bold ? 0.58 : 0.54));
-        return new double[]{w, ls.length * (Math.ceil(px) + 4 + in.lineOffset)};
+        double px = pt / 72.0 * 96.0;
+        double lineH = Math.ceil(px) + 4 + in.lineOffset;
+        Cache c = (Cache) in.textCache;
+        if (c != null && c.w == in.w && c.text != null && c.text.equals(in.text) && c.font != null && c.font.equals(in.font) && c.lines != null) {
+            double maxW = 0;
+            if (c.widths != null) for (int k = 0; k < c.widths.length; k++) if (c.widths[k] > maxW) maxW = c.widths[k];
+            return new double[]{ maxW, c.lines.size() * lineH };
+        }
+        double charW = px * (bold ? 0.60 : 0.56);
+        double maxLineW = 0;
+        int totalLines = 0;
+        double boxW = in.w > 16 ? in.w : 1e9;
+        String[] paras = (in.text == null ? "" : in.text).split("\n", -1);
+        for (int pi = 0; pi < paras.length; pi++) {
+            String[] words = paras[pi].split(" ", -1);
+            double curW = 0;
+            for (int wi = 0; wi < words.length; wi++) {
+                double ww = words[wi].length() * charW;
+                double sp = curW > 0 ? charW * 0.6 : 0;
+                if (curW > 0 && curW + sp + ww > boxW) {
+                    if (curW > maxLineW) maxLineW = curW;
+                    totalLines++;
+                    curW = ww;
+                } else {
+                    curW += sp + ww;
+                }
+            }
+            if (curW > maxLineW) maxLineW = curW;
+            totalLines++;
+        }
+        return new double[]{ maxLineW, Math.max(1, totalLines) * lineH };
     }
     /** Wrapped text of one Text object, cached until its text, font or width change (wrapping measures every word, so it must not run per frame). */
     private static final class Cache { String text, font, color; double w, px; String face; boolean bold, italic; int argb; List<String> lines; double[] widths; }

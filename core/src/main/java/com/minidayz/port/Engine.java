@@ -112,17 +112,13 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
-        // Handle interactive P_LIST dropdown touch (e.g. Special Modes selector t907 on Menu)
-        if (handleListTouch(sx, sy)) {
-            t.tap = false;
-            return;
-        }
-        // Ignore taps on the disabled "Current" button in the Unlocks character screen
-        if (layout != null && layout.name.equals("Menu") && unlocksCurrentDisabled) {
+        // Block disabled Main Menu buttons: Special Game Modes (v0==1001, deferred until Survival base is complete) & Current character (v0==228)
+        if (layout != null && layout.name.equals("Menu")) {
             List<GameData.Inst> mHits = hits(data.types.get(623), sx, sy);
             for (int k = 0; k < mHits.size(); k++) {
                 GameData.Inst b = mHits.get(k);
-                if (b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
+                int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
+                if (bid == 1001 || (unlocksCurrentDisabled && bid == 228)) {
                     t.tap = false;
                     return;
                 }
@@ -360,6 +356,24 @@ public final class Engine {
         menuCreditInst.y = fbr[1] - 36; // dead-center vertically inside the 48px solid black bottom strip [fbr-48..fbr]
         menuCreditInst.visible = true;
 
+        // Dim & visually disable the Special Game Modes button (t623 v0==1001) until the core Survival base is finalized
+        List<GameData.Inst> menuBtns = data.types.get(623).live;
+        List<GameData.Inst> menuLbls = data.types.get(408).live;
+        for (int k = 0; k < menuBtns.size(); k++) {
+            GameData.Inst b = menuBtns.get(k);
+            if (b.dead || b.layer == null || !b.layer.name.equalsIgnoreCase("menu_elements")) continue;
+            if (b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 1001) {
+                b.opacity = 0.42;
+                double ipx = lib.imagePoint(b, 1.0, true), ipy = lib.imagePoint(b, 1.0, false);
+                for (int j = 0; j < menuLbls.size(); j++) {
+                    GameData.Inst lb = menuLbls.get(j);
+                    if (!lb.dead && lb.layer == b.layer && Math.abs(lb.x - ipx) < 12.0 && Math.abs(lb.y - ipy) < 16.0) {
+                        lb.opacity = 0.42;
+                    }
+                }
+            }
+        }
+
         // Safe close X button, clean Unlocks (Characters / Weapons) centering without touching achieves layer scale (keeps Achievements intact & zero shrink-flash)
         if (achLy == null) return;
         achLy.scale = 1.0;
@@ -386,6 +400,30 @@ public final class Engine {
             if (xbtn.dead || xbtn.layer != achLy) continue;
             xbtn.x = abr[0] - 12.0;
             xbtn.y = atl[1] + 12.0;
+        }
+
+        if (inAch) {
+            // Ensure Overall stats (t355) and its numeric counters (t362) always sit cleanly below the wrapped Achievement description paragraph (t354)
+            GameData.Inst desc = firstLive(354);
+            GameData.Inst stats = firstLive(355);
+            if (desc != null && stats != null && desc.layer == achLy && stats.layer == achLy && desc.x > -500 && stats.x > -500) {
+                double descH = TextLayout.estimate(desc)[1];
+                if (desc.h < descH + 6.0) desc.h = descH + 6.0;
+                double minStatsY = desc.y + descH + 14.0;
+                if (stats.y < minStatsY) {
+                    stats.y = minStatsY;
+                    List<GameData.Inst> nums = data.types.get(362).live;
+                    for (int k = 0; k < nums.size(); k++) {
+                        GameData.Inst nm = nums.get(k);
+                        if (nm.dead || nm.layer != achLy) continue;
+                        double idx = (nm.vars != null && nm.vars.length > 0) ? Values.num(nm.vars[0]) : 1.0;
+                        nm.x = stats.x + stats.w;
+                        nm.y = stats.y + 18.0 * idx;
+                    }
+                    GameData.Inst achBg = firstLive(654);
+                    if (achBg != null && achBg.layer == achLy) lib.refreshPinsTo(achBg);
+                }
+            }
         }
 
         if (inChars || inWeapons) {
@@ -747,54 +785,6 @@ public final class Engine {
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 36, 64, 96, 132, 172, 216 };
     private double lastTreeSweepTime = -10.0;
-
-    /** Handles opening, selecting from, or dismissing any visible interactive P_LIST dropdown. */
-    private boolean handleListTouch(double sx, double sy) {
-        if (layout == null) return false;
-        // 1. If any dropdown popup is currently open, intercept touch on its items or dismiss on outside tap
-        for (int li = layout.layers.size() - 1; li >= 0; li--) {
-            GameData.Layer ly = layout.layers.get(li);
-            if (!ly.visible) continue;
-            for (int k = ly.insts.size() - 1; k >= 0; k--) {
-                GameData.Inst in = ly.insts.get(k);
-                if (in.dead || !in.visible || in.type.plugin != GameData.P_LIST || !in.listOpen) continue;
-                if (in.listItems == null || in.listItems.isEmpty()) { in.listOpen = false; continue; }
-                double[] p = screenToLayer(ly, sx, sy);
-                double[] tl = screenToLayer(ly, 0, 0);
-                double[] br = screenToLayer(ly, viewW, viewH);
-                double[] pop = LayoutRenderer.listPopupBounds(in, tl[0], tl[1], br[0], br[1]);
-                if (p[0] >= pop[0] && p[0] <= pop[0] + pop[2] && p[1] >= pop[1] && p[1] <= pop[1] + pop[3]) {
-                    int idx = (int) Math.floor((p[1] - (pop[1] + 3.0)) / pop[4]);
-                    if (idx >= 0 && idx < in.listItems.size()) {
-                        lib.selectListItem(in, idx);
-                    } else {
-                        in.listOpen = false;
-                    }
-                    return true;
-                }
-                in.listOpen = false;
-                return true;
-            }
-        }
-        // 2. Otherwise check if the user tapped a closed dropdown box to expand it
-        for (int li = layout.layers.size() - 1; li >= 0; li--) {
-            GameData.Layer ly = layout.layers.get(li);
-            if (!ly.visible) continue;
-            for (int k = ly.insts.size() - 1; k >= 0; k--) {
-                GameData.Inst in = ly.insts.get(k);
-                if (in.dead || !in.visible || in.type.plugin != GameData.P_LIST) continue;
-                if (in.listItems == null || in.listItems.isEmpty()) continue;
-                double[] p = screenToLayer(ly, sx, sy);
-                double[] b = LayoutRenderer.listBoxBounds(in);
-                if (p[0] >= b[0] - 4.0 && p[0] <= b[0] + b[2] + 4.0 && p[1] >= b[1] - 4.0 && p[1] <= b[1] + b[3] + 4.0) {
-                    in.listOpen = true;
-                    lib.playSimpleSound("menu_click");
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
     private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {
@@ -1900,7 +1890,11 @@ public final class Engine {
         switch (x.type) {
             case EventModel.X_INT: case EventModel.X_FLOAT: case EventModel.X_STRING: return x.value;
             case EventModel.X_NEG: return -Values.num(eval(x.a));
-            case EventModel.X_COND: return Values.num(eval(x.a)) != 0 ? eval(x.b) : eval(x.c);
+            case EventModel.X_COND: {
+                Object cv = eval(x.a);
+                boolean truthy = (cv instanceof String) ? !((String) cv).isEmpty() : Values.num(cv) != 0;
+                return truthy ? eval(x.b) : eval(x.c);
+            }
             case EventModel.X_EVENTVAR: { Object v = lookupVar(x.name); return v == null ? (Object) 0.0 : v; }
             case EventModel.X_SYSTEM: { Object[] a = new Object[x.args.size()]; for (int i = 0; i < a.length; i++) a[i] = eval(x.args.get(i)); return lib.sysExp(fn[x.func], a); }
             case EventModel.X_OBJECT: case EventModel.X_BEHAVIOR: case EventModel.X_INSTVAR: return objExp(x);

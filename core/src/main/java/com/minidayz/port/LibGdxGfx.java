@@ -27,7 +27,6 @@ public final class LibGdxGfx implements Gfx {
     private final OrthographicCamera camera = new OrthographicCamera();
     private final Map<String, Texture> textures = new HashMap<String, Texture>();
     private final ArrayDeque<double[]> layerStack = new ArrayDeque<double[]>();
-    private Texture whiteTex;
 
     private boolean batchOpen;
     private double scrW = 1, scrH = 1, unit = 1;
@@ -147,25 +146,6 @@ public final class LibGdxGfx implements Gfx {
         if (t < 0.5) return q;
         if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
         return p;
-    }
-
-    @Override public void rect(double x, double y, double w, double h, int argb, double alpha) {
-        if (w <= 0 || h <= 0) return;
-        float baseA = ((argb >>> 24) & 0xFF) / 255f;
-        float finalA = (float) Math.max(0.0, Math.min(1.0, alpha * baseA));
-        if (finalA <= 0.001f) return;
-        if (whiteTex == null) {
-            Pixmap pm = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-            pm.setColor(1f, 1f, 1f, 1f);
-            pm.fill();
-            whiteTex = new Texture(pm, false);
-            pm.dispose();
-        }
-        float r = ((argb >> 16) & 0xFF) / 255f;
-        float g = ((argb >> 8) & 0xFF) / 255f;
-        float b = (argb & 0xFF) / 255f;
-        batch.setColor(r, g, b, finalA);
-        batch.draw(whiteTex, (float) x, (float) y, (float) w, (float) h);
     }
 
     @Override public int imageWidth(String file) {
@@ -352,6 +332,5 @@ public final class LibGdxGfx implements Gfx {
         textures.clear();
         for (TextTex tt : textCache.values()) { if (tt != null && tt.tex != null) tt.tex.dispose(); }
         textCache.clear();
-        if (whiteTex != null) { whiteTex.dispose(); whiteTex = null; }
     }
 }
