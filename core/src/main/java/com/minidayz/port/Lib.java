@@ -190,8 +190,8 @@ public final class Lib {
         if (in.readBoolean()) { ArrS a = new ArrS(); a.cx = in.readInt(); a.cy = in.readInt(); a.cz = in.readInt(); a.curX = in.readInt(); a.curY = in.readInt(); a.curZ = in.readInt();
             a.d = new Object[a.cx * a.cy * a.cz]; for (int k = 0; k < a.d.length; k++) a.d[k] = Engine.getVal(in); arrays.put(i, a); }
         if (in.readBoolean()) { Map<String, Object> d = new HashMap<String, Object>(); int n = in.readInt(); for (int k = 0; k < n; k++) { String key = in.readUTF(); d.put(key, Engine.getVal(in)); } dicts.put(i, d); }
-        if (in.readBoolean()) { List<String> li = new ArrayList<String>(); int n = in.readInt(); for (int k = 0; k < n; k++) li.add(in.readUTF()); listItems.put(i, li); }
-        int sel = in.readInt(); if (sel != Integer.MIN_VALUE) listSel.put(i, sel);
+        if (in.readBoolean()) { List<String> li = new ArrayList<String>(); int n = in.readInt(); for (int k = 0; k < n; k++) li.add(in.readUTF()); listItems.put(i, li); i.listItems = li; }
+        int sel = in.readInt(); if (sel != Integer.MIN_VALUE) { listSel.put(i, sel); i.listSel = sel; }
         if (in.readBoolean()) { Map<String, double[]> tm = new HashMap<String, double[]>(); int n = in.readInt(); for (int k = 0; k < n; k++) { String key = in.readUTF(); double[] v = new double[in.readInt()]; for (int q = 0; q < v.length; q++) v[q] = in.readDouble(); tm.put(key, v); } timers.put(i, tm); }
     }
     /** Timers store absolute due times; the saved game clock is restored with the state, so nothing has to be shifted. */
@@ -439,14 +439,14 @@ public final class Lib {
             case "Arr.acts.Pop": { ArrS ar = arr(in); if (ar == null || ar.cx == 0) return false; int where = i(a[0]); if (i(a[1]) != 0) { e.note("act Arr.Pop axis"); return false; }
                 if (where == 0) for (int x = 0; x < ar.cx - 1; x++) for (int y = 0; y < ar.cy; y++) for (int z = 0; z < ar.cz; z++) ar.set(x, y, z, ar.at(x + 1, y, z)); ar.resize(ar.cx - 1, ar.cy, ar.cz); return false; }
             case "Dictionary.acts.AddKey": case "Dictionary.acts.SetKey": if (in != null) dict(in).put(s(a[0]), a[1]); return false;
-            case "List.acts.AddItem": { List<String> l = listItems.get(in); if (l == null) { l = new ArrayList<String>(); listItems.put(in, l); } l.add(s(a[0])); return false; }
-            case "List.acts.Select": listSel.put(in, i(a[0])); e.fire(in.type.index, "List.cnds.OnSelectionChanged", in); return false;
+            case "List.acts.AddItem": { List<String> l = listItems.get(in); if (l == null) { l = new ArrayList<String>(); listItems.put(in, l); } l.add(s(a[0])); in.listItems = l; return false; }
+            case "List.acts.Select": { int idx = i(a[0]); listSel.put(in, idx); in.listSel = idx; e.fire(in.type.index, "List.cnds.OnSelectionChanged", in); return false; }
             case "TextBox.acts.SetText": in.text = s(a[0]); return false;
             case "TextBox.acts.SetFocus": case "TextBox.acts.Destroy": if (fn.endsWith("Destroy")) e.destroy(in); return false;
             case "Sprite.acts.StopAnim": if (in != null) in.animStopped = true; return false;
             case "Sprite.acts.SetAnimSpeed": if (in != null) in.animSpeed = n(a[0]); return false;
             case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
-            case "Sprite.acts.SetEffectEnabled": case "Sprite.acts.ZMoveToObject": defer(fn); return false;
+            case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
             case "system.acts.SetLayerForceOwnTexture": case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
             case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
@@ -617,7 +617,17 @@ public final class Lib {
             case "MoveToTop": in.layer.insts.remove(in); in.layer.insts.add(in); return false;
             case "MoveToBottom": in.layer.insts.remove(in); in.layer.insts.add(0, in); return false;
             case "MoveToLayer": { for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { in.layer.insts.remove(in); l.insts.add(in); in.layer = l; } return false; }
-            case "ZMoveToObject": return false;
+            case "ZMoveToObject": {
+                int where = i(a[0]); // 0 = in front of object, 1 = behind object
+                GameData.Inst other = first(e.data.types.get(i(a[1])));
+                if (other == null || other == in || other.dead || other.layer == null || in.layer == null) return false;
+                in.layer.insts.remove(in);
+                in.layer = other.layer;
+                int oi = other.layer.insts.indexOf(other);
+                if (oi < 0) other.layer.insts.add(in);
+                else other.layer.insts.add(where == 0 ? oi + 1 : oi, in);
+                return false;
+            }
             case "SetInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = in.vars[k] instanceof String ? (Object) s(a[1]) : (a[1] instanceof String ? (Object) s(a[1]) : (Object) n(a[1])); return false; }
             case "SetBoolInstanceVar": { int k = vi(in, a[0]); if (k < in.vars.length) in.vars[k] = n(a[1]) != 0 ? 1.0 : 0.0; return false; }
             case "SetAnim": {
@@ -685,7 +695,14 @@ public final class Lib {
                 in.font = prefix + Values.numToStr(pt) + "pt " + face;
                 in.textCache = null;
                 return false; }
-            case "SetEffectEnabled": case "SetEffectParam": defer(fn); return false;
+            case "SetEffectParam": {
+                if (in.type.plugin == GameData.P_SPRITEFONT && a.length >= 3 && "AdjustHSL".equalsIgnoreCase(s(a[0])) && i(a[1]) == 0) {
+                    in.sfHueShift = n(a[2]);
+                    return false;
+                }
+                defer(fn); return false;
+            }
+            case "SetEffectEnabled": defer(fn); return false;
             case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
             case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }
             case "SetTileRange": { Tilemap.grow(in); if (in.tiles != null) Tilemap.range(in, n(a[0]), n(a[1]), n(a[2]), n(a[3]), (i(a[4]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[5])), false); return false; }
@@ -2175,6 +2192,16 @@ public final class Lib {
         }
     }
     /** Pinned objects follow the object they were pinned to (runs after all movement, twice for pin chains). */
+    /** Selects an item in an interactive P_LIST dropdown, closes the popup, plays UI click, and fires List.OnSelectionChanged. */
+    void selectListItem(GameData.Inst in, int idx) {
+        if (in == null || in.dead) return;
+        listSel.put(in, idx);
+        in.listSel = idx;
+        in.listOpen = false;
+        playSimpleSound("menu_click");
+        e.fire(in.type.index, "List.cnds.OnSelectionChanged", in);
+    }
+
     /** Refreshes stored Pin relative offsets for all instances currently pinned to target (after programmatic UI alignment). */
     void refreshPinsTo(GameData.Inst target) {
         if (target == null) return;

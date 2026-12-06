@@ -30,7 +30,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.3";
+    public static final String PORT_VERSION = "1.2.4";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned;
@@ -112,6 +112,11 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
+        // Handle interactive P_LIST dropdown touch (e.g. Special Modes selector t907 on Menu)
+        if (handleListTouch(sx, sy)) {
+            t.tap = false;
+            return;
+        }
         // Ignore taps on the disabled "Current" button in the Unlocks character screen
         if (layout != null && layout.name.equals("Menu") && unlocksCurrentDisabled) {
             List<GameData.Inst> mHits = hits(data.types.get(623), sx, sy);
@@ -742,6 +747,54 @@ public final class Engine {
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 36, 64, 96, 132, 172, 216 };
     private double lastTreeSweepTime = -10.0;
+
+    /** Handles opening, selecting from, or dismissing any visible interactive P_LIST dropdown. */
+    private boolean handleListTouch(double sx, double sy) {
+        if (layout == null) return false;
+        // 1. If any dropdown popup is currently open, intercept touch on its items or dismiss on outside tap
+        for (int li = layout.layers.size() - 1; li >= 0; li--) {
+            GameData.Layer ly = layout.layers.get(li);
+            if (!ly.visible) continue;
+            for (int k = ly.insts.size() - 1; k >= 0; k--) {
+                GameData.Inst in = ly.insts.get(k);
+                if (in.dead || !in.visible || in.type.plugin != GameData.P_LIST || !in.listOpen) continue;
+                if (in.listItems == null || in.listItems.isEmpty()) { in.listOpen = false; continue; }
+                double[] p = screenToLayer(ly, sx, sy);
+                double[] tl = screenToLayer(ly, 0, 0);
+                double[] br = screenToLayer(ly, viewW, viewH);
+                double[] pop = LayoutRenderer.listPopupBounds(in, tl[0], tl[1], br[0], br[1]);
+                if (p[0] >= pop[0] && p[0] <= pop[0] + pop[2] && p[1] >= pop[1] && p[1] <= pop[1] + pop[3]) {
+                    int idx = (int) Math.floor((p[1] - (pop[1] + 3.0)) / pop[4]);
+                    if (idx >= 0 && idx < in.listItems.size()) {
+                        lib.selectListItem(in, idx);
+                    } else {
+                        in.listOpen = false;
+                    }
+                    return true;
+                }
+                in.listOpen = false;
+                return true;
+            }
+        }
+        // 2. Otherwise check if the user tapped a closed dropdown box to expand it
+        for (int li = layout.layers.size() - 1; li >= 0; li--) {
+            GameData.Layer ly = layout.layers.get(li);
+            if (!ly.visible) continue;
+            for (int k = ly.insts.size() - 1; k >= 0; k--) {
+                GameData.Inst in = ly.insts.get(k);
+                if (in.dead || !in.visible || in.type.plugin != GameData.P_LIST) continue;
+                if (in.listItems == null || in.listItems.isEmpty()) continue;
+                double[] p = screenToLayer(ly, sx, sy);
+                double[] b = LayoutRenderer.listBoxBounds(in);
+                if (p[0] >= b[0] - 4.0 && p[0] <= b[0] + b[2] + 4.0 && p[1] >= b[1] - 4.0 && p[1] <= b[1] + b[3] + 4.0) {
+                    in.listOpen = true;
+                    lib.playSimpleSound("menu_click");
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
     private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {

@@ -8,7 +8,7 @@ import java.util.Map;
 /** Reads the exported Construct 2 project (data.js) into plain Java objects. */
 public final class GameData {
     /** Plugin indices as ordered in cr.getObjectRefTable() of the exported runtime. */
-    public static final int P_NINEPATCH = 0, P_AUDIO = 3, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
+    public static final int P_NINEPATCH = 0, P_AUDIO = 3, P_LIST = 8, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
             P_TEXTBOX = 16, P_TEXT = 17, P_PARTICLES = 18, P_SPRITE = 19;
 
     public static final class Frame {
@@ -47,12 +47,16 @@ public final class GameData {
         public String acache; public List<Frame> afr; public double[] aap;       // cached animation lookup
         public java.util.Map<String, double[]> beh = new java.util.HashMap<String, double[]>();   // behaviour state by behaviour name
         public Inst copy() {
-            try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; if (tiles != null) c.tiles = tiles.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
+            try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; c.listItems = null; c.listSel = -1; c.listOpen = false; if (tiles != null) c.tiles = tiles.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
                   for (java.util.Map.Entry<String, double[]> e : beh.entrySet()) c.beh.put(e.getKey(), e.getValue().clone()); return c;
             } catch (CloneNotSupportedException e) { throw new RuntimeException(e); }
         }
         // Text
         public String text, font, color; public int halign, valign, lineOffset;
+        // SpriteFont2
+        public int sfCharW, sfCharH, sfCharSpace, sfLineH; public double sfScale = 1.0, sfHueShift; public String sfCharset;
+        // List (interactive dropdown)
+        public List<String> listItems; public int listSel = -1; public boolean listOpen;
         // Tilemap
         public int mapW, mapH, tileW, tileH, tileXOff, tileYOff, tileXSp, tileYSp; public int[] tiles;
         // NinePatch
@@ -174,6 +178,18 @@ public final class GameData {
                             in.text = (String) pr.get(0); in.visible = i(pr.get(1)) == 0; in.font = (String) pr.get(2);
                             in.color = String.valueOf(pr.get(3)); in.halign = i(pr.get(4)); in.valign = i(pr.get(5));
                             in.lineOffset = pr.size() > 8 ? i(pr.get(8)) : 0; break;
+                        case P_SPRITEFONT: // [charW, charH, charset, text, scale, invisible, halign, valign, hotspot, wrap, charSpace, lineHeight]
+                            in.sfCharW = i(pr.get(0)); in.sfCharH = i(pr.get(1));
+                            in.sfCharset = String.valueOf(pr.get(2));
+                            in.text = pr.size() > 3 && pr.get(3) != null ? String.valueOf(pr.get(3)) : "";
+                            in.sfScale = pr.size() > 4 ? n(pr.get(4)) : 1.0;
+                            in.visible = pr.size() <= 5 || i(pr.get(5)) == 0;
+                            in.halign = pr.size() > 6 ? i(pr.get(6)) : 0;
+                            in.valign = pr.size() > 7 ? i(pr.get(7)) : 0;
+                            in.sfCharSpace = pr.size() > 10 ? i(pr.get(10)) : 0;
+                            in.sfLineH = pr.size() > 11 ? i(pr.get(11)) : 0; break;
+                        case P_LIST:     // [items, tooltip, initialVis(1=visible), enabled, type(1=dropdown), multi, autoFont, id]
+                            in.visible = pr.size() <= 2 || i(pr.get(2)) != 0; break;
                         case P_TILEDBG:  in.visible = i(pr.get(0)) == 0; break;
                         case P_NINEPATCH: // [left, right, top, bottom, edges, fill, invisible, ?, seamless]
                             in.mL = i(pr.get(0)); in.mR = i(pr.get(1)); in.mT = i(pr.get(2)); in.mB = i(pr.get(3));

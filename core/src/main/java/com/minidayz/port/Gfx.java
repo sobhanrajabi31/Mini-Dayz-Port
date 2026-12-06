@@ -23,7 +23,8 @@ public interface Gfx {
     void pushLayer(double cx, double cy, double scale);
     void popLayer();
 
-    // ---- text ----
+    // ---- primitives & text ----
+    void rect(double x, double y, double w, double h, int argb, double alpha);
     void setFont(String face, double sizePx, boolean bold, boolean italic, int argb);
     double measure(String s);
     /** Draws a string with its baseline at y. */

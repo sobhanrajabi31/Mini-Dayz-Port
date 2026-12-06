@@ -8,6 +8,15 @@ Versioning scheme:
 
 ---
 
+## [1.2.4] - 2026-12-06
+
+### Added
+- **HUD `SpriteFont2` Renderer (`GameData`, `LayoutRenderer`, `LibGdxGfx`, `Lib`):** Implemented full Construct 2 `SpriteFont2` (`P_SPRITEFONT = 13`) glyph-sheet parsing and rendering for the HUD temperature indicator (`t746` / `gui_heat_text.png`) and Stalker-mode radiation indicator (`t877` / `gui_radiation_text.png`), including `AdjustHSL` hue-shift support (`#hue50`) so positive heat values (`+`) render in authentic warm orange while cold values (`-`) render in icy blue.
+- **Interactive `List` Dropdown UI (`GameData`, `LayoutRenderer`, `Engine`, `Lib`, `Gfx`):** Implemented full rendering and touch interaction for Construct 2 `List` (`P_LIST = 8`) dropdowns — unlocking the 8 Special Game Modes / Seed Runs selector (`t907` in **New Game → Special Modes**: Casual, Stalker, Battle Royale, Public Enemy, Gunner Zeds, More Zeds, Wildlife, Breach/TD) with viewport-clamped popups above all layers, active-item highlighting, and `OnSelectionChanged` triggers.
+- **Z-Order Placement (`Sprite.acts.ZMoveToObject` in `Lib.java`):** Implemented authentic in-front / behind Z-ordering relative to a target object so Achievement card backgrounds (`t272`) properly layer behind their medal icons (`t922`).
+
+---
+
 ## [1.2.3] - 2026-12-06
 
 ### Fixed

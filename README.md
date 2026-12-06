@@ -2,7 +2,7 @@
 
 A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
 
-> **Current Release:** `Port v1.2.3` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+> **Current Release:** `Port v1.2.4` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
@@ -30,12 +30,12 @@ The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 we
 This repository uses semantic-style versioning tailored to the port roadmap:
 
 - **`1.0.x`** — Core native runtime foundation, rendering, map generation, controls, and inventory parity.
-- **`1.2.x`** *(Current)* — Full audio parity, HUD SpriteFont2 & language selector, particle effects, night lighting FBO, and WebGL shader effects.
+- **`1.2.x`** *(Current)* — Full audio parity, UI/Menu polish, HUD SpriteFont2 & Special Modes selector, particle effects, night lighting FBO, and WebGL shader effects.
 - **`1.1.x`** — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
 
-The active version (`Port v1.2.3`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+The active version (`Port v1.2.4`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -108,7 +108,7 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] **Hotfix (`1.2.1`):** Wolf wall-LOS gating, outdoor NPC building-clearance spawning, iterative tree/vehicle overlap resolution, viewport-wide obstacle depth sorting & automated CI run/artifact cleanup
 - [x] **QoL & Visuals (`1.2.2`):** Direct ground-ammo loading onto pistols & rifles (`pickpile`), universal non-building obstacle depth sorting & vertical fence seam fix
 - [x] **Stage 2 (`1.2.3`):** Menu, Unlocks & Map UI Polish — Zero-flicker Local Map open, Unlocks `Current` button lock, responsive Unlocks centering/Close `X` safe inset, clean "Go to menu" transition & persistent vertically-centered Menu copyright footer
-- [ ] **Stage 3 (`1.2.4`):** HUD SpriteFont2 & Language Selector — Temperature (`gui_heat_text`) & Radiation (`gui_radiation_text`) renderers + interactive 8-language dropdown (`List`) in Settings + `ZMoveToObject`
+- [x] **Stage 3 (`1.2.4`):** HUD SpriteFont2 & Special Modes Selector — Temperature (`gui_heat_text` with warm/cold HSL hue) & Radiation (`gui_radiation_text`) renderers + interactive 8-mode dropdown (`List` `t907` in New Game → Special Modes) + `Sprite.acts.ZMoveToObject`
 - [ ] **Stage 4 (`1.2.5`):** Full Construct 2 Particle System — All 9 particle emitters (Molotov flames, grenade sparks, headshot blood, muzzle dust, airdrop smoke, car tire dirt & engine smoke)
 - [ ] **Stage 5 (`1.2.6`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
 - [ ] **Stage 6 (`1.2.7`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
