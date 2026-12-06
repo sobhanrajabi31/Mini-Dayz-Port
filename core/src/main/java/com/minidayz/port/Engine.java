@@ -309,22 +309,34 @@ public final class Engine {
         }
         stickTouch = id;
     }
-    /** Ensures Player_skin_type is always an unlocked character (1..3 by default, or 4..15 only if unlocked) and heals stale/corrupted LocalStorage Player_skin values. */
-    private void validateSelectedCharacter() {
-        int skin = (int) Math.round(Values.num(globals.get("Player_skin_type")));
-        boolean unlocked = skin >= 1 && skin <= 3;
-        if (skin >= 4 && skin <= 15) {
-            boolean unlockedGlobal = Values.num(globals.get("char_unlock_" + skin)) != 0;
-            boolean unlockedStore = "1".equals(lib.storage.get("char_" + skin));
-            unlocked = unlockedGlobal || unlockedStore;
+    private static final String[] ALL_UNLOCK_VARS = {
+        "char_unlock_4", "char_unlock_5", "char_unlock_6", "char_unlock_7", "char_unlock_8", "char_unlock_9",
+        "char_unlock_10", "char_unlock_11", "char_unlock_12", "char_unlock_13", "char_unlock_14", "char_unlock_15",
+        "mac10_unlock", "saiga12_unlock", "aug_unlock", "sv98_unlock", "vss_unlock"
+    };
+    private static final String[] ALL_UNLOCK_STORAGE_KEYS = {
+        "char_4", "char_5", "char_6", "char_7", "char_8", "char_9",
+        "char_10", "char_11", "char_12", "char_13", "char_14", "char_15",
+        "mac10_unlock", "saiga12_unlock", "aug_unlock", "sv98_unlock", "vss_unlock"
+    };
+
+    /** Keeps all 15 characters and all 5 unlockable weapons unlocked by default (spawning in-world via native rarity/difficulty tables) and ensures Player_skin_type is a valid index 1..15. */
+    private void ensureAllUnlocksAndValidSkin() {
+        for (int k = 0; k < ALL_UNLOCK_VARS.length; k++) {
+            globals.put(ALL_UNLOCK_VARS[k], 1.0);
         }
-        if (!unlocked) {
-            skin = 1;
-            String stored = lib.storage.get("Player_skin");
-            if (stored != null && !"1".equals(stored)) {
-                lib.storage.put("Player_skin", "1");
-                if (lib.persist != null) lib.persist.put("Player_skin", "1");
+        for (int k = 0; k < ALL_UNLOCK_STORAGE_KEYS.length; k++) {
+            String key = ALL_UNLOCK_STORAGE_KEYS[k];
+            if (!"1".equals(lib.storage.get(key))) {
+                lib.storage.put(key, "1");
+                if (lib.persist != null) lib.persist.put(key, "1");
             }
+        }
+        int skin = (int) Math.round(Values.num(globals.get("Player_skin_type")));
+        if (skin < 1 || skin > 15) {
+            skin = 1;
+            lib.storage.put("Player_skin", "1");
+            if (lib.persist != null) lib.persist.put("Player_skin", "1");
         }
         globals.put("Player_skin_type", (double) skin);
     }
@@ -332,7 +344,7 @@ public final class Engine {
     /** Updates Main Menu version badge, persistent centered bottom copyright footer, and responsive Unlocks/Achievements layout & Current button state. */
     private void syncMenuUi() {
         if (layout == null || !layout.name.equals("Menu")) return;
-        validateSelectedCharacter();
+        ensureAllUnlocksAndValidSkin();
         GameData.Layer ul = null, testLy = null, achLy = null;
         for (int k = 0; k < layout.layers.size(); k++) {
             GameData.Layer ly = layout.layers.get(k);
@@ -1323,7 +1335,7 @@ public final class Engine {
         linkContainers();
         scrollX = data.designW / 2.0; scrollY = data.designH / 2.0;
         active.clear(); activate(layout.sheet);
-        if ("Map".equals(layout.name)) validateSelectedCharacter();
+        if ("Map".equals(layout.name) || "Menu".equals(layout.name)) ensureAllUnlocksAndValidSkin();
         lib.initLayoutInstances();
         elseRan = false;
         fire(-1, "system.cnds.OnLayoutStart", null);

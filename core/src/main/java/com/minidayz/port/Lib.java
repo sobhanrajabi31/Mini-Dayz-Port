@@ -17,9 +17,17 @@ public final class Lib {
     public Persist persist;
     public void usePersist(Persist p) {
         persist = p; storage.putAll(p.all());
-        // defaults of this port: the tutorial is removed (map is available at once) and the on-screen joystick is the control scheme
-        String[][] defs = {{"Tutorial_map_finished", "1"}, {"gamesav_tutorial", "1"}, {"CONTROLS", "STICK"}};
+        // defaults of this port: tutorial skipped, joystick enabled, and all characters (1..15) + weapons unlocked by default
+        String[][] defs = {
+            {"Tutorial_map_finished", "1"}, {"gamesav_tutorial", "1"}, {"CONTROLS", "STICK"},
+            {"Characters_unlocks", "1"}, {"char_update_avalible", "0"}, {"wpn_update_avalible", "0"}
+        };
         for (String[] d : defs) if (!storage.containsKey(d[0])) { storage.put(d[0], d[1]); p.put(d[0], d[1]); }
+        String[] unlockKeys = {
+            "char_4", "char_5", "char_6", "char_7", "char_8", "char_9", "char_10", "char_11", "char_12", "char_13", "char_14", "char_15",
+            "mac10_unlock", "saiga12_unlock", "aug_unlock", "sv98_unlock", "vss_unlock"
+        };
+        for (String k : unlockKeys) if (!"1".equals(storage.get(k))) { storage.put(k, "1"); p.put(k, "1"); }
     }
     public final Map<String, Integer> deferred = new TreeMap<String, Integer>();   // audio / cursor / etc.: accepted, no effect yet
     private final IdentityHashMap<Cnd, double[]> condState = new IdentityHashMap<Cnd, double[]>();
