@@ -5,6 +5,7 @@ public final class Values {
     private Values() {}
     public static double num(Object o) {
         if (o instanceof Double) return (Double) o;
+        if (o instanceof Number) return ((Number) o).doubleValue();
         if (o instanceof Boolean) return ((Boolean) o) ? 1 : 0;
         if (o instanceof String) { try { return Double.parseDouble((String) o); } catch (NumberFormatException e) { return 0; } }
         return 0;

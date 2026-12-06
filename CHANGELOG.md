@@ -8,6 +8,18 @@ Versioning scheme:
 
 ---
 
+## [1.2.3] - 2026-12-06
+
+### Fixed
+- **Local Map Black Title Background Flicker (`Engine.syncMapPadUi` & end-of-tick `updatePins`):** Hid the invisible `t513` (`minimap_dragger`) pin anchor on `Gui_counters` whose dark `320x30` box sat directly behind the `LOCAL MAP` title and bled through `t603`'s `0.2s` fade-in, synced all pad tabs/titles/tiles (`t607`, `t430`, `t606`, `t428`, `t512`, etc.) with `t603`'s fade opacity, and ran end-of-tick `updatePins()` so minimap tiles snap cleanly into place on frame 0.
+- **Unlocks `Current` Button Re-Enabling on Character Switch (`Engine.syncMenuUi` & `touchDown`):** Enforced consistent disabled opacity (`45%`) on both the `Current` button (`t623`) and its label (`t408`) whenever viewing the currently equipped character (even after switching to another character and returning) and blocked tap/click activation while disabled.
+- **Unlocks & Achievements Screen Layout, Button Text Alignment & Close `X` Fit (`Engine.syncMenuUi` & `Lib.refreshPinsTo`):** Preserved native `1.0` scale on the `achieves` layer (preventing shrink-flicker and keeping the Achievements panel intact), pulled Close `X` (`t656`) safely inside top-right screen margins (`12px` inset), aligned the `Select`/`Current` button label (`t408`) to `t623`'s exact `ImagePoint 1` so text sits centered inside the wooden button, centered Weapon cards (`t850`) and descriptions (`t677`), and immediately aligned the 15-character carousel (`t825`/`t595`) on creation without post-wait jumps.
+- **Instant In-Game Pause Menu Dismissal (`Engine.invokeFunction`):** Immediately hides pause-menu panel chrome (`t654`, `t408`, `t633`, `t623`, etc.) on `clear_pause_menu` so tapping **Resume** dismisses the entire menu on frame 0 (no `0.1s` empty-panel flash) while preserving Construct 2's `Wait(0.1)` tap-absorption window.
+- **Smooth In-Game "Go to menu" Loading Transition (`Engine.tick` & `Lib.java`):** Preserved the vanilla sliding sky/city/logo loading screen on `OnSaveComplete` while blocking `gui_scale = 1` HUD blow-up during `saveandexit` and calling `lib.updatePins()` immediately after `OnSaveComplete` so the dark city horizon (`t655`) never flashes at the bottom before sliding down smoothly.
+- **Main Menu Copyright Footer Alignment & Persistence (`Engine.syncMenuUi`):** Moved the copyright footer onto the topmost `test` layer, raised it to vertical dead-center inside the bottom 48px black bar (`br[1] - 36`), and kept it visible across all Main Menu sub-menus (Settings, Unlocks, Modes, Achievements) until entering gameplay.
+
+---
+
 ## [1.2.2] - 2026-12-06
 
 ### Added
