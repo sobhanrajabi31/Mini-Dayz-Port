@@ -1190,26 +1190,29 @@ public final class Lib {
         }
         double d = st[0] * dt;
         if (d == 0) return;
-        boolean bounceSolids = st[3] != 0 && !e.solidTypes.isEmpty();
+        boolean zedOutdoor = e.isZombieEye(in.type.index) && e.layout != null && e.layout.name.equals("Map");
+        boolean bounceSolids = (st[3] != 0 || zedOutdoor) && !e.solidTypes.isEmpty();
         if (!bounceSolids) {
             in.x += Math.cos(st[6]) * d;
             in.y += Math.sin(st[6]) * d;
             st[7] += Math.abs(d);
             return;
         }
-        if (solidHit(in)) pushOutSolidNearest(in, 16);
+        if (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0)) e.pushOutOfOutdoorBuilding(in, 14.0);
+        if (solidHit(in)) pushOutSolidNearest(in, 24);
         int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
         double sd = d / steps;
         for (int s = 0; s < steps; s++) {
             double ox = in.x, oy = in.y;
             double dx = Math.cos(st[6]) * sd, dy = Math.sin(st[6]) * sd;
             in.x = ox + dx; in.y = oy + dy;
-            if (!solidHit(in)) {
+            boolean hitBoth = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
+            if (!hitBoth) {
                 st[7] += Math.abs(sd);
                 continue;
             }
-            in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
-            in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
+            in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
+            in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
             if (hitX && !hitY) {
                 in.x = ox; in.y = oy + dy;
                 st[6] = Math.atan2(Math.sin(st[6]), -Math.cos(st[6]));
@@ -1220,11 +1223,18 @@ public final class Lib {
                 in.x = ox; in.y = oy;
                 double nx = 0, ny = 0;
                 for (int dir = 0; dir < 8; dir++) {
-                    in.x = ox + PUSH_DX[dir] * 4.0; in.y = oy + PUSH_DY[dir] * 4.0;
-                    if (!solidHit(in)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
+                    in.x = ox + PUSH_DX[dir] * 5.0; in.y = oy + PUSH_DY[dir] * 5.0;
+                    if (!solidHit(in) && (!zedOutdoor || !e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0))) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
                 }
                 in.x = ox; in.y = oy;
                 if (nx != 0 || ny != 0) {
+                    double nLen = Math.hypot(nx, ny);
+                    if (zedOutdoor && nLen > 1e-6) {
+                        // Nudge zombie cleanly away from doorway/wall corner so it never wedges in place
+                        double tx = ox + (nx / nLen) * 3.0, ty = oy + (ny / nLen) * 3.0;
+                        in.x = tx; in.y = ty;
+                        if (solidHit(in) || e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0)) { in.x = ox; in.y = oy; }
+                    }
                     double nAng = Math.atan2(ny, nx);
                     st[6] = nAng * 2.0 - Math.PI - st[6];
                 } else {
@@ -1598,7 +1608,7 @@ public final class Lib {
         }
     }
     /** True when the instance overlaps an enabled Solid object (other than itself), accelerated by spatial hash grid. */
-    private boolean solidHit(GameData.Inst in) {
+    boolean solidHit(GameData.Inst in) {
         if (!in.collisionsEnabled) return false;
         ensureSolidGrid();
         double[] mine = worldPoly(in);
@@ -1776,7 +1786,7 @@ public final class Lib {
     /** Construct 2 pushOutSolidNearest: pushes an overlapping instance out of solids to the nearest free pixel in 8 directions. */
     private static final double[] PUSH_DX = { 0, 1, 0, -1, 0.70710678, 0.70710678, -0.70710678, -0.70710678 };
     private static final double[] PUSH_DY = { -1, 0, 1, 0, -0.70710678, 0.70710678, 0.70710678, -0.70710678 };
-    private boolean pushOutSolidNearest(GameData.Inst in, int maxDist) {
+    boolean pushOutSolidNearest(GameData.Inst in, int maxDist) {
         if (e.solidTypes.isEmpty() || !solidHit(in)) return true;
         double ox = in.x, oy = in.y;
         for (int dist = 1; dist <= maxDist; dist++) {

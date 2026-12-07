@@ -22,7 +22,13 @@ public final class Engine {
     public Assets assets;
     public Runnable onExit;
     public void requestExit() { if (onExit != null) onExit.run(); }
-    public void backButton() { fire(typeOfPlugin(Lib.PL_BROWSER), "Browser.cnds.OnBackButton", null); }
+    public void backButton() {
+        if (layout != null && layout.name.equals("Menu") && isMenuOverlayVisible() && Values.num(globals.get("switching")) == 0) {
+            String sec = Values.str(globals.get("menu_section"));
+            if (sec.equalsIgnoreCase("character") || sec.equalsIgnoreCase("achievements")) menuOverlayClosing = true;
+        }
+        fire(typeOfPlugin(Lib.PL_BROWSER), "Browser.cnds.OnBackButton", null);
+    }
     public void pageVisibility(boolean visible) { fire(typeOfPlugin(Lib.PL_BROWSER), visible ? "Browser.cnds.OnPageVisible" : "Browser.cnds.OnPageHidden", null); }
     final List<Object[]> queued = new ArrayList<Object[]>();         // triggers delivered at the start of the next tick
     final Deque<Loop> loops = new ArrayDeque<Loop>();
@@ -30,10 +36,11 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.4";
+    public static final String PORT_VERSION = "1.2.5";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
-    private boolean unlocksCurrentDisabled, unlocksCharsAligned;
+    private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
+    private double menuOverlayAlpha = 0.0;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
     final List<GameData.Type> tickTypes = new ArrayList<GameData.Type>(), pinTypes = new ArrayList<GameData.Type>(), animTypes = new ArrayList<GameData.Type>();
     final List<GameData.Type> dragTypes = new ArrayList<GameData.Type>();
@@ -48,6 +55,7 @@ public final class Engine {
     final Deque<Map<String, Object>> scopes = new ArrayDeque<Map<String, Object>>();
     final List<Wait> waits = new ArrayList<Wait>();
     final List<GameData.Inst> deathRow = new ArrayList<GameData.Inst>();
+    private final Set<GameData.Inst> deathRowSet = Collections.newSetFromMap(new IdentityHashMap<GameData.Inst, Boolean>());
     final Map<GameData.Type, GameData.Inst> defaults = new HashMap<GameData.Type, GameData.Inst>();
     final Map<String, Boolean> groupState = new HashMap<String, Boolean>();      // runtime overrides (lower-case name)
     final Map<String, Boolean> groupInitial = new HashMap<String, Boolean>();    // initial state from the event sheets
@@ -184,6 +192,12 @@ public final class Engine {
             boolean tap = t.tap && time - t.t0 < 0.5 && Math.hypot(sx - t.sx, sy - t.sy) <= 15;
             int tt = typeOfPlugin(11);
             if (tap) {
+                if (layout != null && layout.name.equals("Menu") && isMenuOverlayVisible() && Values.num(globals.get("switching")) == 0) {
+                    List<GameData.Inst> xBtns = data.types.get(656).live;
+                    for (int k = 0; k < xBtns.size(); k++) {
+                        if (hit(xBtns.get(k), sx, sy)) { menuOverlayClosing = true; break; }
+                    }
+                }
                 fire(tt, "Touch.cnds.OnTapGesture", null, (double) id);
                 fire(tt, "Touch.cnds.OnTapGestureObject", null, (double) id);
                 if (time - lastTapTime < 0.5 && Math.hypot(sx - lastTapX, sy - lastTapY) < 40) {
@@ -261,7 +275,7 @@ public final class Engine {
         Map<String, Boolean> gs = new HashMap<String, Boolean>(); int ngs = in.readInt(); for (int k = 0; k < ngs; k++) { String key = in.readUTF(); gs.put(key, in.readBoolean()); }
         // --- the world is rebuilt: nothing of the running layout survives
         for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
-        waits.clear(); deathRow.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); queued.clear(); uidMap.clear();
+        waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); queued.clear(); uidMap.clear();
         lib.resetState();
         layout = src.copy();
         List<int[]> pus = new ArrayList<int[]>(); List<GameData.Inst> order = new ArrayList<GameData.Inst>();
@@ -398,26 +412,28 @@ public final class Engine {
             else if (ly.name.equalsIgnoreCase("menu_elements")) menuElLy = ly;
         }
         if (ul == null) return;
-        double[] tl = screenToLayer(ul, 0, 0);
-        double[] br = screenToLayer(ul, viewW, viewH);
         String sec = Values.str(globals.get("menu_section"));
-        boolean onMain = sec.equalsIgnoreCase("main") || sec.isEmpty();
+        // Always-visible version badge & copyright footer on topmost 'test' layer across all Menu sub-menus
+        GameData.Layer footerLy = testLy != null ? testLy : ul;
+        double[] ftl = screenToLayer(footerLy, 0, 0);
+        double[] fbr = screenToLayer(footerLy, viewW, viewH);
         GameData.Inst ver = firstLive(751);
         if (ver != null) {
+            if (ver.layer != footerLy) {
+                if (ver.layer != null) ver.layer.insts.remove(ver);
+                ver.layer = footerLy;
+                footerLy.insts.add(ver);
+            }
             String portTxt = "Port v" + PORT_VERSION;
             if (!portTxt.equals(ver.text)) { ver.text = portTxt; ver.textCache = null; }
             ver.font = "11pt Arial";
             ver.color = "rgb(255,255,255)";
             ver.halign = 0; ver.valign = 0;
             ver.w = 170; ver.h = 26; ver.hx = 0; ver.hy = 0;
-            ver.x = tl[0] + 10; ver.y = tl[1] + 6;
-            ver.visible = onMain;
+            ver.x = ftl[0] + 10; ver.y = ftl[1] + 6;
+            ver.visible = true;
             ver.opacity = 0.9;
         }
-        // Always-visible copyright footer centered vertically inside the 48px solid black bottom bar (placed on topmost 'test' layer)
-        GameData.Layer footerLy = testLy != null ? testLy : ul;
-        double[] ftl = screenToLayer(footerLy, 0, 0);
-        double[] fbr = screenToLayer(footerLy, viewW, viewH);
         if (menuCreditInst == null || menuCreditInst.dead) {
             GameData.Inst c = new GameData.Inst();
             c.type = data.types.get(751);
@@ -496,13 +512,14 @@ public final class Engine {
         boolean inWeapons = sec.equalsIgnoreCase("weapons");
         boolean inAch = achPanelOnScreen || (sec.equalsIgnoreCase("achievements") && switchingNow);
         boolean inOverlay = inChars || inWeapons || inAch;
+        boolean overlayOnScreen = isMenuOverlayVisible();
         if (achPanelOnScreen && !inChars && !inWeapons && !sec.equalsIgnoreCase("achievements")) {
             globals.put("menu_section", "achievements");
         }
-        // Hide menu_elements completely whenever Achievements / Characters / Weapons is open so taps can never hit hidden Main Menu buttons underneath
+        // Hide menu_elements ONLY once the overlay panel is actually on-screen (lets Unlocks buttons fade out smoothly during the 0.3s open transition!)
         if (menuElLy != null) {
-            menuElLy.visible = !inOverlay;
-            if (inOverlay && !switchingNow) {
+            menuElLy.visible = !overlayOnScreen;
+            if (overlayOnScreen && !switchingNow) {
                 for (int k = menuBtns.size() - 1; k >= 0; k--) {
                     GameData.Inst b = menuBtns.get(k);
                     if (!b.dead && b.layer == menuElLy) destroy(b);
@@ -512,6 +529,21 @@ public final class Engine {
                     if (!lb.dead && lb.layer == menuElLy) destroy(lb);
                 }
             }
+        }
+        // Smooth 0.18s fade-in / fade-out on the achieves layer for Characters, Weapons, and Achievements overlays
+        if (overlayOnScreen) {
+            double step = Math.min(0.05, Math.max(0.0, dt)) / 0.18;
+            if (menuOverlayClosing && switchingNow) {
+                menuOverlayAlpha = Math.max(0.0, menuOverlayAlpha - step);
+            } else {
+                menuOverlayClosing = false;
+                menuOverlayAlpha = Math.min(1.0, menuOverlayAlpha + step);
+            }
+            achLy.opacity = menuOverlayAlpha;
+        } else {
+            menuOverlayAlpha = 0.0;
+            menuOverlayClosing = false;
+            achLy.opacity = 1.0;
         }
         if (!inOverlay) {
             unlocksCurrentDisabled = false;
@@ -535,15 +567,21 @@ public final class Engine {
         }
 
         if (inAch) {
-            // Ensure Overall stats (t355) and its numeric counters (t362) always sit cleanly below the wrapped Achievement description paragraph (t354)
+            // Keep Achievement description (t354) below the persistent top-left Port version badge, and Overall stats (t355) + counters (t362) cleanly below t354
             GameData.Inst desc = firstLive(354);
             GameData.Inst stats = firstLive(355);
             if (desc != null && stats != null && desc.layer == achLy && stats.layer == achLy && desc.x > -500 && stats.x > -500) {
+                boolean moved = false;
+                double minDescY = atl[1] + 28.0;
+                if (desc.y < minDescY) { desc.y = minDescY; moved = true; }
                 double descH = TextLayout.estimate(desc)[1];
                 if (desc.h < descH + 6.0) desc.h = descH + 6.0;
                 double minStatsY = desc.y + descH + 14.0;
                 if (stats.y < minStatsY) {
                     stats.y = minStatsY;
+                    moved = true;
+                }
+                if (moved) {
                     List<GameData.Inst> nums = data.types.get(362).live;
                     for (int k = 0; k < nums.size(); k++) {
                         GameData.Inst nm = nums.get(k);
@@ -779,8 +817,9 @@ public final class Engine {
     private void syncNpcAndTargeter() {
         if (layout == null || !layout.name.equals("Map")) return;
         boolean reapedAny = false;
+        GameData.Inst pb = firstLive(184);
         GameData.Type fam941 = data.types.get(941);
-        // 1. Non-container zombie eyes -> must have a live FAM_t941 skin in v2 (or v3 for t713 shooter), strictly locked at (0,0)
+        // 1. Non-container zombie eyes -> must have a live FAM_t941 skin in v2 (or v3 for t713 shooter), strictly outdoor & out of walls/doors, locked at (0,0)
         int[] eyeTypes = {247, 714, 270, 393, 713};
         int[] skinVarIdx = {2, 2, 2, 2, 3};
         for (int ti = 0; ti < eyeTypes.length; ti++) {
@@ -795,6 +834,9 @@ public final class Engine {
                     destroy(eye);
                     reapedAny = true;
                 } else {
+                    if (eye.y > 0 && (pb == null || (Math.abs(eye.x - pb.x) < 900 && Math.abs(eye.y - pb.y) < 700))) {
+                        keepZombieOutdoorAndFree(eye);
+                    }
                     double[] p2 = skin.beh.get("Pin2");
                     if (p2 == null || p2.length < 5 || (int) p2[0] != eye.uid || p2[2] != 0 || p2[3] != 0) {
                         skin.beh.put("Pin2", new double[]{eye.uid, 1, 0, 0, 0});
@@ -810,6 +852,7 @@ public final class Engine {
             GameData.Type et = data.types.get(contPairs[ci][0]);
             int skinTi = contPairs[ci][1];
             String pName = contPin[ci];
+            boolean isZedCont = isZombieEye(contPairs[ci][0]);
             for (int k = et.live.size() - 1; k >= 0; k--) {
                 GameData.Inst eye = et.live.get(k);
                 if (eye.dead || eye.y < -400) continue; // leave off-screen Map templates untouched
@@ -821,6 +864,9 @@ public final class Engine {
                     destroy(eye);
                     reapedAny = true;
                 } else {
+                    if (isZedCont && eye.y > 0 && (pb == null || (Math.abs(eye.x - pb.x) < 900 && Math.abs(eye.y - pb.y) < 700))) {
+                        keepZombieOutdoorAndFree(eye);
+                    }
                     double[] st = skin.beh.get(pName);
                     if (st == null || st.length < 5 || (int) st[0] != eye.uid || st[2] != 0 || st[3] != 0) {
                         skin.beh.put(pName, new double[]{eye.uid, 1, 0, 0, 0});
@@ -877,7 +923,6 @@ public final class Engine {
             double[] pin = tgt.beh.get("Pin");
             int pinnedUid = (pin != null && pin.length >= 5) ? (int) pin[0] : -1;
             int varUid = tgt.vars.length > 0 ? (int) Values.num(tgt.vars[0]) : 0;
-            GameData.Inst pb = firstLive(184);
             int pbUid = pb != null ? pb.uid : -1;
             boolean pinnedToEnemy = pinnedUid > 0 && pinnedUid != pbUid;
             if (tgt.visible || pinnedToEnemy) {
@@ -901,8 +946,10 @@ public final class Engine {
     }
     private static final int[] TREE_TYPES = { 175, 198, 200, 569, 570, 574 };
     private static final double[] TREE_TRUNK_OFF = { 39.0, 40.0, 38.0, 52.0, 50.0, 47.0 };
-    private static final int[] BUILDING_ROOF_TYPES = { 298, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 423, 424, 508, 568, 649 };
-    private static final int[] CAR_WRECK_TYPES = { 181, 203, 204, 205, 228, 229, 230, 237, 251, 263, 434, 476, 477, 478, 479, 480, 568, 692, 806, 812, 857, 858, 859 };
+    private static final int[] CAR_WRECK_TYPES = {
+        181, 201, 203, 204, 205, 228, 229, 230, 237, 251, 263, 434, 476, 477, 478, 479, 480, 568,
+        689, 690, 692, 693, 699, 702, 776, 788, 789, 805, 806, 812, 813, 821, 857, 858, 859
+    };
     /** All non-building movement-blocking world obstacles that depth-sort dynamically in front of / behind the player. */
     private static final int[] DEPTH_OBSTACLE_TYPES = {
         // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents, bushes
@@ -914,7 +961,7 @@ public final class Engine {
         689, 690, 692, 693, 699, 702, 776, 788, 789, 805, 813, 857, 858, 859, 201
     };
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
-    private static final double[] TREE_RADII = { 36, 64, 96, 132, 172, 216 };
+    private static final double[] TREE_RADII = { 48, 84, 124, 168, 216, 268 };
     private double lastTreeSweepTime = -10.0;
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
@@ -944,7 +991,9 @@ public final class Engine {
             GameData.Type fam912 = data.types.size() > 912 ? data.types.get(912) : null;
             Integer famOff = fam912 != null ? gItem.type.famVarOff.get(fam912) : null;
             int vIdx = (famOff != null ? famOff : 0) + 1;
-            if ("zero".equals(Values.str(ret))) {
+            if ("Mismatch".equalsIgnoreCase(Values.str(ret))) {
+                // Wrong caliber or full magazine — leave ground ammo untouched
+            } else if ("zero".equals(Values.str(ret))) {
                 if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = 0.0;
             } else if (Values.num(ret) > 0) {
                 if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = Values.num(ret);
@@ -965,6 +1014,9 @@ public final class Engine {
                 || n.equalsIgnoreCase("vehicles");
     }
 
+    boolean isZombieEye(int ti) {
+        return ti == 247 || ti == 270 || ti == 393 || ti == 713 || ti == 714 || ti == 709 || ti == 848;
+    }
     private static boolean isOutdoorNpcType(int ti) {
         return ti == 243 || ti == 540 || ti == 522 || ti == 549 || ti == 827
                 || ti == 247 || ti == 270 || ti == 393 || ti == 713 || ti == 714 || ti == 709 || ti == 848 || ti == 468;
@@ -973,15 +1025,19 @@ public final class Engine {
         for (int k = 0; k < TREE_TYPES.length; k++) if (TREE_TYPES[k] == ti) return k;
         return -1;
     }
-    private static boolean isCarOrBuildingType(int ti) {
+    private boolean isCarOrBuildingType(GameData.Type t) {
+        int ti = t.index;
         for (int k = 0; k < CAR_WRECK_TYPES.length; k++) if (CAR_WRECK_TYPES[k] == ti) return true;
-        for (int k = 0; k < BUILDING_ROOF_TYPES.length; k++) if (BUILDING_ROOF_TYPES[k] == ti) return true;
+        if (data.types.size() > 928 && (t.families.contains(data.types.get(927)) || t.families.contains(data.types.get(928)))) return true;
         return false;
     }
-    /** True if the box [x-hw..x+hw] x [y-hh..y+hh] enters any outdoor building (FAM_t927 interiors + building roofs) expanded by margin. */
-    private boolean overlapsOutdoorBuilding(double x, double y, double hw, double hh, double margin) {
-        if (data.types.size() > 927) {
-            List<GameData.Inst> blist = data.types.get(927).live;
+    /** True if the box [x-hw..x+hw] x [y-hh..y+hh] enters any outdoor building (all 36 FAM_t927 interiors + all 36 FAM_t928 roofs) expanded by margin. */
+    boolean overlapsOutdoorBuilding(double x, double y, double hw, double hh, double margin) {
+        int[] fams = { 927, 928 };
+        for (int fi = 0; fi < fams.length; fi++) {
+            int fid = fams[fi];
+            if (fid >= data.types.size()) continue;
+            List<GameData.Inst> blist = data.types.get(fid).live;
             for (int k = 0, n = blist.size(); k < n; k++) {
                 GameData.Inst b = blist.get(k);
                 if (b.dead || b.y < -400) continue;
@@ -990,19 +1046,57 @@ public final class Engine {
                 if (x + hw >= bl && x - hw <= bl + aw + 2.0 * margin && y + hh >= bt && y - hh <= bt + ah + 2.0 * margin) return true;
             }
         }
-        for (int ti = 0; ti < BUILDING_ROOF_TYPES.length; ti++) {
-            int tid = BUILDING_ROOF_TYPES[ti];
-            if (tid >= data.types.size()) continue;
-            List<GameData.Inst> rlist = data.types.get(tid).live;
-            for (int k = 0, n = rlist.size(); k < n; k++) {
-                GameData.Inst b = rlist.get(k);
-                if (b.dead || b.y < -400) continue;
-                double aw = Math.abs(b.w), ah = Math.abs(b.h);
-                double bl = b.x - b.hx * aw - margin, bt = b.y - b.hy * ah - margin;
-                if (x + hw >= bl && x - hw <= bl + aw + 2.0 * margin && y + hh >= bt && y - hh <= bt + ah + 2.0 * margin) return true;
-            }
-        }
         return false;
+    }
+    /** Pushes a zombie eye cleanly outside the nearest exterior edge of any outdoor building (FAM_t927 / FAM_t928) it overlaps. */
+    void pushOutOfOutdoorBuilding(GameData.Inst in, double margin) {
+        int[] fams = { 927, 928 };
+        for (int pass = 0; pass < 2; pass++) {
+            boolean moved = false;
+            for (int fi = 0; fi < fams.length; fi++) {
+                int fid = fams[fi];
+                if (fid >= data.types.size()) continue;
+                List<GameData.Inst> blist = data.types.get(fid).live;
+                for (int k = 0, n = blist.size(); k < n; k++) {
+                    GameData.Inst b = blist.get(k);
+                    if (b.dead || b.y < -400) continue;
+                    double aw = Math.abs(b.w), ah = Math.abs(b.h);
+                    double bl = b.x - b.hx * aw - margin, br = bl + aw + 2.0 * margin;
+                    double bt = b.y - b.hy * ah - margin, bb = bt + ah + 2.0 * margin;
+                    if (in.x > bl && in.x < br && in.y > bt && in.y < bb) {
+                        double dl = in.x - bl, dr = br - in.x, dt2 = in.y - bt, db = bb - in.y;
+                        double mn = Math.min(Math.min(dl, dr), Math.min(dt2, db));
+                        if (mn == dl) in.x = bl - 2.0;
+                        else if (mn == dr) in.x = br + 2.0;
+                        else if (mn == dt2) in.y = bt - 2.0;
+                        else in.y = bb + 2.0;
+                        moved = true;
+                    }
+                }
+            }
+            if (!moved) break;
+        }
+    }
+    /** Keeps a zombie eye strictly outside all outdoor buildings and frees it if wedged inside a door/wall solid. */
+    private void keepZombieOutdoorAndFree(GameData.Inst eye) {
+        boolean inBldg = overlapsOutdoorBuilding(eye.x, eye.y, 8.0, 8.0, 4.0);
+        boolean inSolid = lib.solidHit(eye);
+        if (!inBldg && !inSolid) return;
+        if (inBldg) pushOutOfOutdoorBuilding(eye, 14.0);
+        if (lib.solidHit(eye)) lib.pushOutSolidNearest(eye, 28);
+        if (overlapsOutdoorBuilding(eye.x, eye.y, 8.0, 8.0, 4.0) || lib.solidHit(eye)) {
+            double[] safe = findSafeNpcSpawn(eye.x, eye.y);
+            if (safe != null) { eye.x = safe[0]; eye.y = safe[1]; }
+        }
+    }
+    /** True if a tree placed at (tx, ty) overlaps any car/wreck with either its trunk OR its full visual sprite canopy. */
+    private boolean treeVisualOverlapsCar(GameData.Inst tr, double tx, double ty, double trunkOff) {
+        double aw = Math.abs(tr.w), ah = Math.abs(tr.h);
+        double minx = tx - tr.hx * aw, miny = ty - tr.hy * ah;
+        double maxx = minx + aw, maxy = miny + ah;
+        if (overlapsCarOrWreck(minx, miny, maxx, maxy, 8.0)) return true;
+        double by = ty + trunkOff;
+        return overlapsCarOrWreck(tx - 24.0, by - 32.0, tx + 24.0, by + 14.0, 18.0);
     }
     /** True if a box overlaps any static car, wrecked vehicle, crash site, or drivable vehicle expanded by margin. */
     private boolean overlapsCarOrWreck(double minx, double miny, double maxx, double maxy, double margin) {
@@ -1052,12 +1146,12 @@ public final class Engine {
         if (col != null) destroy(col);
         destroy(tr);
     }
-    /** True if placing a tree at (tx, ty) keeps its trunk and lower canopy clear of buildings, cars, poles, solids, and other trees. */
+    /** True if placing a tree at (tx, ty) keeps its full visual sprite (canopy + trunk) clear of buildings, cars, poles, solids, and other trees. */
     private boolean isTreeSpotClear(GameData.Inst self, GameData.Inst ownCol, double tx, double ty, double trunkOff) {
         double bx = tx, by = ty + trunkOff;
         if (layout == null || bx < 120 || bx > layout.w - 120 || by < 120 || by > layout.h - 120) return false;
         if (overlapsOutdoorBuilding(bx, by, 22.0, 18.0, 16.0)) return false;
-        if (overlapsCarOrWreck(bx - 24.0, by - 32.0, bx + 24.0, by + 14.0, 18.0)) return false;
+        if (treeVisualOverlapsCar(self, tx, ty, trunkOff)) return false;
         if (data.types.size() > 432) {
             List<GameData.Inst> poles = data.types.get(432).live;
             for (int k = 0, n = poles.size(); k < n; k++) {
@@ -1148,7 +1242,7 @@ public final class Engine {
                 if (tr.dead || !tr.visible || tr.layer == null || tr.y < -400) continue;
                 double trunkY = tr.y + off;
                 if (Math.abs(tr.x - pb.x) > 520 || Math.abs(trunkY - pb.y) > 340) continue;
-                if (sweepOverlap && (overlapsCarOrWreck(tr.x - 24.0, trunkY - 32.0, tr.x + 24.0, trunkY + 14.0, 18.0)
+                if (sweepOverlap && (treeVisualOverlapsCar(tr, tr.x, tr.y, off)
                         || overlapsOutdoorBuilding(tr.x, trunkY, 22.0, 18.0, 14.0))) {
                     if (!relocateTreeToFreeSpot(tr, off)) { destroyTreeWithCollider(tr); continue; }
                     trunkY = tr.y + off;
@@ -1405,10 +1499,12 @@ public final class Engine {
         List<GameData.Inst> keep = new ArrayList<GameData.Inst>(); Set<Integer> keepUids = new HashSet<Integer>();
         for (GameData.Type t : data.types) if (t.global) for (GameData.Inst i : t.live) if (!i.dead) { keep.add(i); keepUids.add(i.uid); }
         for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
-        waits.clear(); deathRow.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
+        waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
+        menuOverlayClosing = false;
+        menuOverlayAlpha = 0.0;
         lib.onLayoutReset();
         layout = src.copy();
         for (GameData.Layer y : layout.layers) for (Iterator<GameData.Inst> it = y.insts.iterator(); it.hasNext();) {
@@ -1613,7 +1709,11 @@ public final class Engine {
                     if (c.objType < 0) { if (runCnd(e, c, i == trigIndex)) ok = true; continue; }
                     GameData.Type t = data.types.get(c.objType);
                     List<GameData.Inst> source;
-                    if (!union.containsKey(t)) { source = new ArrayList<GameData.Inst>(); for (GameData.Inst in : (t.solAll ? t.live : t.sol)) if (!in.dead) source.add(in); }
+                    if (!union.containsKey(t)) {
+                        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
+                        source = new ArrayList<GameData.Inst>();
+                        for (GameData.Inst in : (t.solAll ? t.live : t.sol)) if (!in.dead || (keepPending && deathRowSet.contains(in))) source.add(in);
+                    }
                     else { source = rest.get(t); t.solAll = false; t.sol = new ArrayList<GameData.Inst>(source); }
                     boolean r = runCnd(e, c, i == trigIndex);
                     List<GameData.Inst> kept = t.solAll ? new ArrayList<GameData.Inst>(t.live) : new ArrayList<GameData.Inst>(t.sol);
@@ -1747,8 +1847,9 @@ public final class Engine {
         if (c.pure == 0) { boolean v = false; for (Param p : c.params) if (varies(p, c.objType) || impureParam(p)) v = true; c.pure = (byte) (v ? 2 : 1); }
         Object[] hoisted = null;
         if (c.pure == 1 && !pool.isEmpty()) { ownerType = c.objType; solIndex = 0; hoisted = evalParams(c.params, c.objType); }   // parameters are the same for every instance: evaluate once
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
         for (int i = 0, n = pool.size(); i < n; i++) {
-            GameData.Inst in = pool.get(i); if (in.dead) continue;
+            GameData.Inst in = pool.get(i); if (in.dead && !(keepPending && deathRowSet.contains(in))) continue;
             ownerType = c.objType; solIndex = i;
             Object[] a = hoisted != null ? hoisted : evalParams(c.params, c.objType);
             if (objCnd(name, c, in, a, asTrigger) != c.inverted) kept.add(in);
@@ -1786,8 +1887,9 @@ public final class Engine {
             ownerType = a.objType; solIndex = 0;
             return lib.act(name, pool.isEmpty() ? null : pool.get(0), evalParams(a.params, a.objType), a, e);
         }
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
         for (int i = 0, n = pool.size(); i < n; i++) {
-            GameData.Inst in = pool.get(i); if (in.dead) continue;
+            GameData.Inst in = pool.get(i); if (in.dead && !(keepPending && deathRowSet.contains(in))) continue;
             Object[] p;
             if (varies || shared == null) { ownerType = a.objType; solIndex = i; p = evalParams(a.params, a.objType); if (!varies) shared = p; } else p = shared;
             ownerType = a.objType;
@@ -1837,7 +1939,7 @@ public final class Engine {
     private void unsnap(Snap s) {
         if (s.t == null) return;
         for (int k = 0; k < s.t.length; k++) { GameData.Type ty = s.t[k]; ty.sol = s.sol[k]; ty.solAll = s.all[k];
-            if (!ty.solAll) for (int j = ty.sol.size() - 1; j >= 0; j--) if (ty.sol.get(j).dead) ty.sol.remove(j); }
+            if (!ty.solAll) for (int j = ty.sol.size() - 1; j >= 0; j--) { GameData.Inst inst = ty.sol.get(j); if (inst.dead && !deathRowSet.contains(inst)) ty.sol.remove(j); } }
     }
     private Map<GameData.Type, List<GameData.Inst>> snapshot(int[] types) {
         Map<GameData.Type, List<GameData.Inst>> m = new HashMap<GameData.Type, List<GameData.Inst>>();
@@ -1855,13 +1957,29 @@ public final class Engine {
             if (!t.solAll) for (Iterator<GameData.Inst> it = t.sol.iterator(); it.hasNext();) if (it.next().dead) it.remove();
         }
     }
-    /** First living picked instance (no allocation). */
-    public GameData.Inst pickFirst(GameData.Type t) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (!i.dead) return i; } return null; }
-    public int pickCount(GameData.Type t) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; int c = 0; for (int k = 0; k < l.size(); k++) if (!l.get(k).dead) c++; return c; }
-    public GameData.Inst pickAt(GameData.Type t, int idx) { List<GameData.Inst> l = t.solAll ? t.live : t.sol; int c = 0; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (i.dead) continue; if (c++ == idx) return i; } return null; }
+    /** First living picked instance (no allocation); preserves narrowed SOL instances pending ClearDeathRow inside the same top-level event (exact C2 semantics). */
+    public GameData.Inst pickFirst(GameData.Type t) {
+        List<GameData.Inst> l = t.solAll ? t.live : t.sol;
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
+        for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (!i.dead || (keepPending && deathRowSet.contains(i))) return i; }
+        return null;
+    }
+    public int pickCount(GameData.Type t) {
+        List<GameData.Inst> l = t.solAll ? t.live : t.sol;
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
+        int c = 0; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (!i.dead || (keepPending && deathRowSet.contains(i))) c++; }
+        return c;
+    }
+    public GameData.Inst pickAt(GameData.Type t, int idx) {
+        List<GameData.Inst> l = t.solAll ? t.live : t.sol;
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
+        int c = 0; for (int k = 0; k < l.size(); k++) { GameData.Inst i = l.get(k); if (i.dead && !(keepPending && deathRowSet.contains(i))) continue; if (c++ == idx) return i; }
+        return null;
+    }
     public List<GameData.Inst> picked(GameData.Type t) {
         List<GameData.Inst> r = new ArrayList<GameData.Inst>();
-        for (GameData.Inst i : t.solAll ? t.live : t.sol) if (!i.dead) r.add(i);
+        boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
+        for (GameData.Inst i : t.solAll ? t.live : t.sol) if (!i.dead || (keepPending && deathRowSet.contains(i))) r.add(i);
         return r;
     }
 
@@ -1932,8 +2050,8 @@ public final class Engine {
             int treeIdx = treeTypeIndex(t.index);
             if (treeIdx >= 0) {
                 if (!relocateTreeToFreeSpot(main, TREE_TRUNK_OFF[treeIdx])) destroyTreeWithCollider(main);
-            } else if (isCarOrBuildingType(t.index) || t.families.contains(data.types.get(927))) {
-                resolveTreesNear(main.x, main.y, Math.max(180.0, Math.max(Math.abs(main.w), Math.abs(main.h)) + 90.0));
+            } else if (isCarOrBuildingType(t)) {
+                resolveTreesNear(main.x, main.y, Math.max(240.0, Math.max(Math.abs(main.w), Math.abs(main.h)) + 120.0));
             }
         }
         return main;
@@ -1969,6 +2087,7 @@ public final class Engine {
         }
         i.dead = true;
         deathRow.add(i);
+        deathRowSet.add(i);
         if (solidTypes.contains(i.type)) lib.markSolidGridDirty();
         if (i.partners != null) {
             for (GameData.Inst p : new ArrayList<GameData.Inst>(i.partners)) {
@@ -1990,6 +2109,7 @@ public final class Engine {
         if (deathRow.isEmpty()) return;
         for (GameData.Inst i : deathRow) { removeLive(i); uidMap.remove(i.uid); if (i.layer != null) i.layer.insts.remove(i); }
         deathRow.clear();
+        deathRowSet.clear();
     }
     /** Adds an instance to its type and to every family of the type (family lists hold the instances of all members). */
     void addLive(GameData.Inst i) { i.type.live.add(i); for (int k = 0; k < i.type.families.size(); k++) i.type.families.get(k).live.add(i); }

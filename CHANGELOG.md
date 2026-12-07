@@ -8,6 +8,18 @@ Versioning scheme:
 
 ---
 
+## [1.2.5] - 2026-12-07
+
+### Fixed
+- **Car Trunk / Hood Open Animation & Loot Drop in Joystick Mode (`Engine.java`):** Preserved explicitly narrowed SOL instances (`!t.solAll`) that are queued on `deathRow` until `clearDeathRow()` runs at the end of the top-level event (matching Construct 2's `DestroyInstance` semantics). Previously, `t232.Destroy()` inside the Joystick trunk-open event marked `t232` dead before the `IF t920.IsOverlapping(t232)` sub-event ran, causing trunks/hoods to play the open sound without animating open (`SetAnimFrame(1)`) or spawning loot (`Spawn_drop`).
+- **Ammo Stacking `"Mismatch"` Corruption (`Values.java` & `Engine.java`):** Fixed `Values.cmp` relational comparisons (`<`, `<=`, `>`, `>=`) between `String` and `Number` to follow JavaScript / Construct 2 `ToNumber` semantics (`NaN` for non-numeric strings like `"Mismatch"` or `"zero"` -> always `false`) instead of lexicographic string comparison. Previously, `"Mismatch" > 0` evaluated to `true`, causing `init_item_activation` to overwrite ammo slot counters (such as 12cal shotgun shells) with `"Mismatch"`; also guarded `"Mismatch"` in `handleGroundSubMenuTap` so ground ammo is never destroyed.
+- **Unlocks (`Characters` / `Weapons`) & Achievements Smooth Transitions (`Engine.java`):** Delayed hiding `menu_elements` until the overlay panel is actually on-screen (`isMenuOverlayVisible()`) so Unlocks buttons fade out smoothly before the panel appears, and added a smooth `0.18s` alpha fade-in / fade-out on the `achieves` layer for `Characters`, `Weapons`, and `Achievements`.
+- **Persistent Top-Left Port Version Badge (`Engine.java`):** Moved `Port v1.2.5` (`t751`) onto the topmost `test` layer and kept it visible across all Main Menu sub-menus (shifting the Achievements description `t354` cleanly below it to avoid any overlap).
+- **Trees Overlapping Car Textures (`Engine.java`):** Expanded `CAR_WRECK_TYPES` to cover all 35 static cars, wrecks, crash sites, and drivable vehicles, and checked the full visual tree bounding box (canopy + trunk) via `treeVisualOverlapsCar()` on spawn, relocation, and periodic viewport sweeps.
+- **Zombies Entering Buildings or Getting Stuck in Doors/Walls (`Engine.java` & `Lib.java`):** Switched `overlapsOutdoorBuilding()` to check both `FAM_t927` (all 36 interiors) and `FAM_t928` (all 36 roofs), blocked zombie `Bullet` movement from crossing into outdoor building perimeters with doorway/wall corner nudging, and added a viewport-range guard in `syncNpcAndTargeter()` to keep zombies strictly outside buildings and free from wall/doorway solids.
+
+---
+
 ## [1.2.4] - 2026-12-06
 
 ### Added
