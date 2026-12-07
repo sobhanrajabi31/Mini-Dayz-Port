@@ -875,6 +875,17 @@ public final class Engine {
                 }
             }
         }
+        // 2b. Buried zombie mounds (t717): relocate clear of buildings & solids right after random SetPos so jump1/jump2 emerge animation plays at the exact spawn spot of t714
+        GameData.Type t717 = data.types.get(717);
+        for (int k = t717.live.size() - 1; k >= 0; k--) {
+            GameData.Inst h = t717.live.get(k);
+            if (h.dead || h.y <= 0) continue;
+            if (overlapsOutdoorBuilding(h.x, h.y, 12.0, 14.0, 28.0) || lib.isPointInSolid(h.x, h.y, 13.0)) {
+                double[] safe = findSafeNpcSpawn(h.x, h.y);
+                if (safe != null) { h.x = safe[0]; h.y = safe[1]; }
+                else { destroy(h); reapedAny = true; }
+            }
+        }
         // 3. Keep every NPC HP bar (t601 bg + t602 fill) strictly locked above its owner skin (v0), and reap orphaned bars
         GameData.Type t601 = data.types.get(601);
         for (int k = t601.live.size() - 1; k >= 0; k--) {
@@ -1018,7 +1029,7 @@ public final class Engine {
         return ti == 247 || ti == 270 || ti == 393 || ti == 713 || ti == 714 || ti == 709 || ti == 848;
     }
     private static boolean isOutdoorNpcType(int ti) {
-        return ti == 243 || ti == 540 || ti == 522 || ti == 549 || ti == 827
+        return ti == 243 || ti == 540 || ti == 522 || ti == 549 || ti == 827 || ti == 717
                 || ti == 247 || ti == 270 || ti == 393 || ti == 713 || ti == 714 || ti == 709 || ti == 848 || ti == 468;
     }
     private static int treeTypeIndex(int ti) {
