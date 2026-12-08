@@ -104,10 +104,25 @@ public final class Engine {
                 }
             }
         }
+        // Track Map/Notebook Pad lifecycle directly (Draw_pad waits 0.1s before calling Pad_load_page, while its caller sets Pad_on=1 immediately)
+        boolean inPlayLayout = layout != null && (layout.name.equals("Map") || layout.name.equals("Tutorial"));
+        if (inPlayLayout) {
+            if ("Draw_pad".equalsIgnoreCase(name)) {
+                padPageLoaded = false;
+                padCloseAnim = 0.0;
+            } else if ("Clear_pad".equalsIgnoreCase(name)) {
+                padPageLoaded = false;
+                padCloseAnim = 0.0;
+                hideMinimapPlayerMarker();
+            }
+        }
         FuncFrame frame = new FuncFrame(args);
         funcStack.push(frame);
         try {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
+            if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
+                padPageLoaded = true;
+            }
         } finally {
             funcStack.pop();
             FuncFrame parent = funcStack.peek();
@@ -302,7 +317,7 @@ public final class Engine {
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
@@ -742,10 +757,10 @@ public final class Engine {
             }
         }
     }
-    private boolean padWasOpen, padReady;
-    private double padAnim = 1.0, padCurOffY = 0.0, padDimAlpha = 0.0;
+    private boolean padWasOpen, padReady, padPageLoaded;
+    private double padAnim = 1.0, padCloseAnim = 0.0, padCurOffY = 0.0, padDimAlpha = 0.0;
     private GameData.Inst padDimInst;
-    private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 684, 700, 794, 869, 873, 874, 623, 408 };
+    private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 752, 512, 624, 684, 700, 794, 869, 873, 874, 623, 408 };
     private static boolean isPinnedToAny(GameData.Inst in) {
         if (in == null || in.beh == null) return false;
         double[] p1 = in.beh.get("Pin");
@@ -753,15 +768,39 @@ public final class Engine {
         double[] p2 = in.beh.get("Pin2");
         return p2 != null && p2.length >= 5;
     }
-    /** Keeps invisible minimap pin anchor (t513) hidden, hides the blank paper frame during Draw_pad's 0.1s page-load wait,
-     *  then reveals the complete Map/Notebook Pad (paper + minimap + tabs + markers) together in one crisp, sleek ease-out rise & fade over a smooth dark backdrop. */
+    /** Marks an instance's Fade behavior as already completed so it never fights custom UI opacity curves. */
+    private static void disableFadeBehavior(GameData.Inst in) {
+        if (in == null || in.beh == null) return;
+        double[] f = in.beh.get("Fade");
+        if (f != null && f.length >= 6) f[5] = 3.0;
+    }
+    /** Immediately hides and parks the minimap player red-X marker (t624) so it never lingers alone after Clear_pad or during Pad loading. */
+    private void hideMinimapPlayerMarker() {
+        if (data == null || data.types.size() <= 624) return;
+        List<GameData.Inst> markers = data.types.get(624).live;
+        for (int k = 0, n = markers.size(); k < n; k++) {
+            GameData.Inst m = markers.get(k);
+            if (!m.dead) {
+                m.visible = false;
+                m.opacity = 0.0;
+                m.x = -1000.0;
+                m.y = -1000.0;
+            }
+        }
+    }
+    /** Keeps invisible minimap pin anchor (t513) hidden, suppresses the blank paper & red-X flash during Draw_pad's 0.1s load wait,
+     *  then reveals/dismisses the complete Map/Notebook Pad (paper + minimap + red X + tabs + markers) in 100% locked unison over a smooth dark backdrop. */
     private void syncMapPadUi() {
         if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
         // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; keeping it invisible avoids any dark bar behind LOCAL MAP
         List<GameData.Inst> draggers = data.types.get(513).live;
+        GameData.Inst onScreenDragger = null;
         for (int k = 0, n = draggers.size(); k < n; k++) {
             GameData.Inst dr = draggers.get(k);
-            if (!dr.dead) dr.visible = false;
+            if (!dr.dead) {
+                dr.visible = false;
+                if (onScreenDragger == null && dr.x > -400 && dr.y > -400) onScreenDragger = dr;
+            }
         }
         GameData.Inst pad = null;
         List<GameData.Inst> pads = data.types.get(603).live;
@@ -771,40 +810,70 @@ public final class Engine {
         }
         double stepDt = dt > 0 ? dt : 0.016;
         if (pad != null) {
-            boolean contentLoaded = Values.num(globals.get("Pad_on")) != 0;
+            disableFadeBehavior(pad);
+            boolean contentLoaded = padPageLoaded || onScreenDragger != null;
             if (!padWasOpen) {
                 padWasOpen = true;
                 padReady = contentLoaded;
                 padAnim = 0.0;
+                padCloseAnim = 0.0;
                 padCurOffY = 0.0;
                 invDimAlpha = 0.0; pauseDimAlpha = 0.0;
             }
             if (!padReady && contentLoaded) {
                 padReady = true;
                 padAnim = 0.0;
+                padCloseAnim = 0.0;
                 padCurOffY = 0.0;
             }
+            boolean padClosing = padReady && Values.num(globals.get("Pad_switching")) != 0;
             double padOp;
             if (!padReady) {
-                // Hold the blank paper & tabs invisible during Draw_pad's 0.1s Wait before Pad_load_page populates the minimap/content (zero blank-sheet flash!)
+                // Hold the blank paper & tabs completely hidden during Draw_pad's 0.1s Wait before Pad_load_page populates the page (zero blank-sheet flash!)
                 padOp = 0.0;
+                pad.visible = false;
                 pad.opacity = 0.0;
+                padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.20));
+            } else if (padClosing) {
+                // Smoothly glide down & fade out the entire Pad (paper + minimap + markers + red X) during the 0.1s close window before Clear_pad destroys it
+                pad.visible = true;
+                padCloseAnim = Math.min(1.0, padCloseAnim + stepDt / 0.10);
+                double invC = 1.0 - padCloseAnim;
+                padOp = invC * invC;
+                double wantOffY = padCloseAnim * 10.0;
+                double deltaY = wantOffY - padCurOffY;
+                if (Math.abs(deltaY) > 1e-4) {
+                    pad.y += deltaY;
+                    if (onScreenDragger != null) onScreenDragger.y += deltaY;
+                    for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
+                        int tid = PAD_CHROME_TYPES[ti];
+                        if (tid == 512 || tid == 624) continue; // t512 follows t513 via Pin; t624 is locked directly to onScreenDragger below
+                        List<GameData.Inst> list = data.types.get(tid).live;
+                        for (int k = 0, n = list.size(); k < n; k++) {
+                            GameData.Inst in = list.get(k);
+                            if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                            if (!isPinnedToAny(in)) in.y += deltaY;
+                        }
+                    }
+                    padCurOffY = wantOffY;
+                }
+                pad.opacity = padOp;
+                padDimAlpha = Math.max(0.0, padDimAlpha - stepDt * (0.45 / 0.16));
             } else {
+                pad.visible = true;
+                padCloseAnim = 0.0;
                 if (padAnim < 1.0) {
                     padAnim = Math.min(1.0, padAnim + stepDt / 0.18);
                     double rem = 1.0 - padAnim;
                     double ease = 1.0 - rem * rem * rem;
-                    double wantOffY = (1.0 - ease) * 18.0;
+                    double wantOffY = (1.0 - ease) * 16.0;
                     double deltaY = wantOffY - padCurOffY;
                     if (Math.abs(deltaY) > 1e-4) {
                         pad.y += deltaY;
-                        for (int k = 0, n = draggers.size(); k < n; k++) {
-                            GameData.Inst dr = draggers.get(k);
-                            if (!dr.dead && dr.x > -400 && dr.y > -400) dr.y += deltaY;
-                        }
+                        if (onScreenDragger != null) onScreenDragger.y += deltaY;
                         for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
                             int tid = PAD_CHROME_TYPES[ti];
-                            if (tid == 512) continue; // t512 minimap tiles follow t513 via Pin
+                            if (tid == 512 || tid == 624) continue;
                             List<GameData.Inst> list = data.types.get(tid).live;
                             for (int k = 0, n = list.size(); k < n; k++) {
                                 GameData.Inst in = list.get(k);
@@ -816,25 +885,80 @@ public final class Engine {
                     }
                     pad.opacity = ease;
                 } else {
+                    if (Math.abs(padCurOffY) > 1e-4) {
+                        double deltaY = -padCurOffY;
+                        pad.y += deltaY;
+                        if (onScreenDragger != null) onScreenDragger.y += deltaY;
+                        for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
+                            int tid = PAD_CHROME_TYPES[ti];
+                            if (tid == 512 || tid == 624) continue;
+                            List<GameData.Inst> list = data.types.get(tid).live;
+                            for (int k = 0, n = list.size(); k < n; k++) {
+                                GameData.Inst in = list.get(k);
+                                if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                                if (!isPinnedToAny(in)) in.y += deltaY;
+                            }
+                        }
+                        padCurOffY = 0.0;
+                    }
                     pad.opacity = 1.0;
                 }
                 padOp = pad.opacity;
+                padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.20));
             }
             for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
-                List<GameData.Inst> list = data.types.get(PAD_CHROME_TYPES[ti]).live;
+                int tid = PAD_CHROME_TYPES[ti];
+                if (tid == 624) continue;
+                List<GameData.Inst> list = data.types.get(tid).live;
                 for (int k = 0, n = list.size(); k < n; k++) {
                     GameData.Inst in = list.get(k);
                     if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
                     in.opacity = padOp;
                 }
             }
-            padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.20));
+            // Lock minimap player red-X marker (t624) directly to onScreenDragger every tick (eliminating Every(0.1) late pop-in & drift)
+            GameData.Inst pcb = firstLive(172);
+            boolean showMarker = padReady && padOp > 0.01 && onScreenDragger != null
+                    && Values.num(globals.get("inBunker")) == 0 && pcb != null;
+            if (showMarker) {
+                double mx = onScreenDragger.x + (pcb.x - 700.0) / 51.0;
+                double my = onScreenDragger.y + (pcb.y - 320.0) / 51.0;
+                List<GameData.Inst> markers = data.types.get(624).live;
+                GameData.Layer padLy = pad.layer;
+                for (int k = 0, n = markers.size(); k < n; k++) {
+                    GameData.Inst m = markers.get(k);
+                    if (m.dead) continue;
+                    m.x = mx;
+                    m.y = my;
+                    m.opacity = padOp;
+                    m.visible = true;
+                    if (padLy != null && m.layer == padLy) {
+                        int sz = padLy.insts.size();
+                        if (sz > 0 && padLy.insts.get(sz - 1) != m) {
+                            padLy.insts.remove(m);
+                            padLy.insts.add(m);
+                        }
+                    }
+                }
+            } else {
+                hideMinimapPlayerMarker();
+            }
         } else {
             if (padWasOpen) {
                 padWasOpen = false;
                 padReady = false;
+                padPageLoaded = false;
                 padAnim = 1.0;
+                padCloseAnim = 0.0;
                 padCurOffY = 0.0;
+            }
+            // Always keep red-X marker hidden when Pad is closed so Game_events' Every(0.1) timer can never flash it on screen
+            hideMinimapPlayerMarker();
+            // Keep off-screen minimap tiles at 0 opacity while Pad is closed so they never flash opaque for 1 frame on re-open
+            List<GameData.Inst> tiles = data.types.get(512).live;
+            for (int k = 0, n = tiles.size(); k < n; k++) {
+                GameData.Inst tl = tiles.get(k);
+                if (!tl.dead && tl.layer != null && tl.layer.name.equalsIgnoreCase("GUI_elements")) tl.opacity = 0.0;
             }
             if (padDimAlpha > 0.0) {
                 padDimAlpha = Math.max(0.0, padDimAlpha - stepDt * (0.45 / 0.16));
@@ -2091,7 +2215,7 @@ public final class Engine {
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
