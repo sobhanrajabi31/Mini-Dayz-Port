@@ -60,7 +60,8 @@ public final class Lib {
     /** Construct 2 per-type-behavior lists for LOS custom obstacles and Turret target types (shared across all instances of the type). */
     private final Map<String, List<GameData.Type>> losObstacles = new HashMap<String, List<GameData.Type>>();
     private final Map<String, List<GameData.Type>> turretTargets = new HashMap<String, List<GameData.Type>>();
-    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); markSolidGridDirty(); }
+    private final Map<Integer, double[]> zedSteer = new HashMap<Integer, double[]>();
+    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); markSolidGridDirty(); }
     void saveBehLists(java.io.DataOutputStream o) throws java.io.IOException {
         o.writeInt(losObstacles.size());
         for (Map.Entry<String, List<GameData.Type>> en : losObstacles.entrySet()) {
@@ -142,13 +143,15 @@ public final class Lib {
                     int obsMode = (int) p[0];
                     double range = p[1], halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
                     List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(x.type.index + "|" + c.behavior) : null;
+                    double[] fmem = e.isZombieEye(x.type.index) ? zedSteer.get(x.uid) : null;
+                    boolean flanking = fmem != null && e.time < fmem[1];
                     boolean seen = false;
                     for (int oi = 0, on = cand.size(); oi < on; oi++) {
                         GameData.Inst o = cand.get(oi);
                         if (o == x || o.dead || (e.layout != null && e.layout.name.equals("Map") && (o.y < -400 || x.y < -400))) continue;
                         double dx = o.x - x.x, dy = o.y - x.y;
                         if (dx * dx + dy * dy > range * range) continue;
-                        if (p[2] < 360.0) {
+                        if (p[2] < 360.0 && !flanking) {
                             double ang = Math.atan2(dy, dx);
                             double diff = Math.abs(Math.atan2(Math.sin(ang - x.angle), Math.cos(ang - x.angle)));
                             if (diff > halfCone) continue;
@@ -1157,7 +1160,8 @@ public final class Lib {
             }
             st[10] = cur.x; st[11] = cur.y; st[13] = 1;
             if (st[2] != 0) {
-                double want = Math.atan2(ty - in.y, tx - in.x);
+                double[] fmem = e.isZombieEye(in.type.index) ? zedSteer.get(in.uid) : null;
+                double want = (fmem != null && e.time < fmem[1]) ? fmem[0] : Math.atan2(ty - in.y, tx - in.x);
                 double diff = Math.atan2(Math.sin(want - in.angle), Math.cos(want - in.angle));
                 double maxStep = Math.toRadians(st[3]) * dt;
                 if (Math.abs(diff) <= maxStep) in.angle = want;
@@ -1166,6 +1170,70 @@ public final class Lib {
             }
         }
     }
+    /** Returns the live chase target of an actively pursuing zombie (from its Turret target, or player for screamer t709), or null when wandering/idle. */
+    private GameData.Inst zombieChaseTarget(GameData.Inst in, String bulletName) {
+        if (!"attack".equals(bulletName)) return null;
+        double[] ts = in.beh.get("Turret");
+        if (ts != null && ts.length > 9 && ts[8] != 0 && ts[9] >= 0) {
+            GameData.Inst tgt = e.byUid((int) ts[9]);
+            if (tgt != null && !tgt.dead) return tgt;
+        }
+        if (in.type.index == 709 && in.vars != null && in.vars.length > 0 && Values.num(in.vars[0]) != 0) {
+            List<GameData.Inst> pbs = e.data.types.get(184).live;
+            for (int k = 0; k < pbs.size(); k++) if (!pbs.get(k).dead) return pbs.get(k);
+        }
+        return null;
+    }
+    private boolean probeFree(GameData.Inst in, double x, double y) {
+        double sx = in.x, sy = in.y;
+        in.x = x; in.y = y;
+        boolean ok = !solidHit(in);
+        in.x = sx; in.y = sy;
+        return ok;
+    }
+    /** Probes both tangent directions along an obstacle (up to 160px) to find the shortest open route around a fence, car, or building corner toward (tx, ty). */
+    private double pickFlankAngle(GameData.Inst in, double ox, double oy, double tx, double ty, double want, boolean hitX, boolean hitY) {
+        double a1, a2;
+        if (hitX && !hitY) { a1 = Math.PI * 0.5; a2 = -Math.PI * 0.5; }
+        else if (hitY && !hitX) { a1 = 0.0; a2 = Math.PI; }
+        else { a1 = want + Math.PI * 0.5; a2 = want - Math.PI * 0.5; }
+        double[] cand = { a1, a2 };
+        double bestAng = a1;
+        double bestScore = Double.MAX_VALUE;
+        double wx = Math.cos(want), wy = Math.sin(want);
+        for (int ci = 0; ci < 2; ci++) {
+            double ang = cand[ci];
+            double cx = Math.cos(ang), cy = Math.sin(ang);
+            double score = 1e6;
+            boolean blocked = false;
+            int reached = 0;
+            for (int step = 1; step <= 10; step++) {
+                double px = ox + cx * (step * 16.0), py = oy + cy * (step * 16.0);
+                if (!probeFree(in, px, py)) { blocked = true; break; }
+                reached = step;
+                // Check if turning back toward target from this probe point is clear (found open end of fence/wall!)
+                if (probeFree(in, px + wx * 18.0, py + wy * 18.0) && probeFree(in, px + wx * 30.0, py + wy * 30.0)) {
+                    score = step * 16.0 + Math.hypot(tx - px, ty - py);
+                    break;
+                }
+            }
+            if (score >= 1e6) {
+                if (reached == 0) {
+                    score = 1e9;
+                } else {
+                    double ex = ox + cx * (reached * 16.0), ey = oy + cy * (reached * 16.0);
+                    score = (blocked ? 2000.0 : 500.0) + Math.hypot(tx - ex, ty - ey) - reached * 10.0;
+                }
+            }
+            if (score < bestScore) { bestScore = score; bestAng = ang; }
+        }
+        return bestAng;
+    }
+    private static final double[] ZED_STEER_OFFS = {
+        Math.PI * 0.25, -Math.PI * 0.25,
+        Math.PI * 0.45, -Math.PI * 0.45,
+        Math.PI * 0.65, -Math.PI * 0.65
+    };
     private void bulletTick(GameData.Inst in, String name, double dt) {
         if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
         double[] st = bullet(in, name);
@@ -1190,16 +1258,76 @@ public final class Lib {
         }
         double d = st[0] * dt;
         if (d == 0) return;
-        boolean bounceSolids = st[3] != 0 && !e.solidTypes.isEmpty();
+        boolean zedOutdoor = e.isZombieEye(in.type.index) && e.layout != null && e.layout.name.equals("Map");
+        boolean bounceSolids = (st[3] != 0 || zedOutdoor) && !e.solidTypes.isEmpty();
         if (!bounceSolids) {
             in.x += Math.cos(st[6]) * d;
             in.y += Math.sin(st[6]) * d;
             st[7] += Math.abs(d);
             return;
         }
-        if (solidHit(in)) pushOutSolidNearest(in, 16);
+        GameData.Inst chaseTarget = zedOutdoor ? zombieChaseTarget(in, name) : null;
+        if (solidHit(in)) pushOutSolidNearest(in, 24);
         int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
         double sd = d / steps;
+        if (chaseTarget != null) {
+            double want = Math.atan2(chaseTarget.y - in.y, chaseTarget.x - in.x);
+            double[] mem = zedSteer.get(in.uid);
+            // If currently flanking around a fence/wall/building, check if direct route toward target is now completely clear
+            if (mem != null && e.time < mem[1]) {
+                double distT = Math.hypot(chaseTarget.x - in.x, chaseTarget.y - in.y);
+                double p1 = Math.min(7.0, distT), p2 = Math.min(15.0, distT), p3 = Math.min(24.0, distT);
+                if (probeFree(in, in.x + Math.cos(want) * p1, in.y + Math.sin(want) * p1)
+                        && probeFree(in, in.x + Math.cos(want) * p2, in.y + Math.sin(want) * p2)
+                        && probeFree(in, in.x + Math.cos(want) * p3, in.y + Math.sin(want) * p3)) {
+                    zedSteer.remove(in.uid);
+                    mem = null;
+                    in.angle = want; st[6] = want; st[9] = want;
+                }
+            } else if (mem != null) {
+                zedSteer.remove(in.uid);
+                mem = null;
+                in.angle = want; st[6] = want; st[9] = want;
+            }
+            for (int s = 0; s < steps; s++) {
+                double ox = in.x, oy = in.y;
+                double moveAng = (mem != null) ? mem[0] : st[6];
+                double dx = Math.cos(moveAng) * sd, dy = Math.sin(moveAng) * sd;
+                in.x = ox + dx; in.y = oy + dy;
+                if (!solidHit(in)) {
+                    st[7] += Math.abs(sd);
+                    if (mem != null) { in.angle = moveAng; st[6] = moveAng; st[9] = moveAng; }
+                    continue;
+                }
+                // Blocked! Probe both tangent sides around the fence/wall/building to decisively flank the nearest open end
+                in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
+                in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
+                in.x = ox; in.y = oy;
+                want = Math.atan2(chaseTarget.y - oy, chaseTarget.x - ox);
+                double flank = pickFlankAngle(in, ox, oy, chaseTarget.x, chaseTarget.y, want, hitX, hitY);
+                in.x = ox + Math.cos(flank) * sd; in.y = oy + Math.sin(flank) * sd;
+                boolean moved = !solidHit(in);
+                if (!moved) {
+                    for (int oi = 0; oi < ZED_STEER_OFFS.length; oi++) {
+                        double a = want + ZED_STEER_OFFS[oi];
+                        in.x = ox + Math.cos(a) * sd; in.y = oy + Math.sin(a) * sd;
+                        if (!solidHit(in)) { flank = a; moved = true; break; }
+                    }
+                    if (!moved) { in.x = ox; in.y = oy; }
+                }
+                if (moved) {
+                    st[7] += Math.abs(sd);
+                    mem = new double[]{ flank, e.time + 1.25 };
+                    zedSteer.put(in.uid, mem);
+                    in.angle = flank; st[6] = flank; st[9] = flank;
+                } else {
+                    zedSteer.remove(in.uid);
+                    mem = null;
+                    break;
+                }
+            }
+            return;
+        }
         for (int s = 0; s < steps; s++) {
             double ox = in.x, oy = in.y;
             double dx = Math.cos(st[6]) * sd, dy = Math.sin(st[6]) * sd;
@@ -1220,11 +1348,17 @@ public final class Lib {
                 in.x = ox; in.y = oy;
                 double nx = 0, ny = 0;
                 for (int dir = 0; dir < 8; dir++) {
-                    in.x = ox + PUSH_DX[dir] * 4.0; in.y = oy + PUSH_DY[dir] * 4.0;
+                    in.x = ox + PUSH_DX[dir] * 5.0; in.y = oy + PUSH_DY[dir] * 5.0;
                     if (!solidHit(in)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
                 }
                 in.x = ox; in.y = oy;
                 if (nx != 0 || ny != 0) {
+                    double nLen = Math.hypot(nx, ny);
+                    if (zedOutdoor && nLen > 1e-6) {
+                        double tx = ox + (nx / nLen) * 3.0, ty = oy + (ny / nLen) * 3.0;
+                        in.x = tx; in.y = ty;
+                        if (solidHit(in)) { in.x = ox; in.y = oy; }
+                    }
                     double nAng = Math.atan2(ny, nx);
                     st[6] = nAng * 2.0 - Math.PI - st[6];
                 } else {
@@ -1258,6 +1392,11 @@ public final class Lib {
             if (!still) break;
         }
         double fx = in.x, fy = in.y;
+        // For actively chasing zombies, push clear of the obstacle without flipping facing angle away from the 180-deg MainLook cone
+        if (e.isZombieEye(in.type.index) && zombieChaseTarget(in, "attack") != null) {
+            in.x = fx; in.y = fy;
+            return;
+        }
         in.x = fx + vx * 4.0; in.y = fy;
         boolean hitX = hitObj.type.plugin == GameData.P_TILEMAP ? tilemapHit(in, hitObj, worldPoly(in)) : overlaps(in, hitObj);
         in.x = fx; in.y = fy + vy * 4.0;
@@ -1308,11 +1447,13 @@ public final class Lib {
         outGainPan[1] = Math.max(-1.0, Math.min(1.0, pan));
     }
     void playSimpleSound(String name) { audioPlay(name, false, 0.0, "", null, 0, 0, false, 0); }
+    void playSimpleSound(String name, double db) { audioPlay(name, false, db, "", null, 0, 0, false, 0); }
     private boolean isSoundMuted(Snd s) { return s.muted || (!s.tag.isEmpty() && mutedTags.contains(s.tag)); }
     private final double[] tmpAudioGP = new double[2];
     private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
         if (e.audio == null || name == null || name.isEmpty()) return;
         name = name.toLowerCase();
+        if (name.equals("pad_open")) db -= 3.1; // 30% softer notebook/map open & close sound (10^(-3.1/20) ~= 0.70)
         Snd s = new Snd(); s.tag = tag == null ? "" : tag.toLowerCase(); s.base = dbToGain(db); s.loop = loop; s.positional = positional;
         if (positional) { s.objType = ot; s.obj = ot == null ? null : first(ot); s.px = x; s.py = y; if (ot != null && s.obj == null) return; }
         double g = s.base, pan = 0.0;
@@ -1426,12 +1567,51 @@ public final class Lib {
             if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
             if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
             if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
-            // t310 vertical park/basketball-court fence: full 54px vertical span (y-24..y+30) seals 49px stacked segments with zero walkable gap
-            if (i.frame == 13) return new double[]{i.x - 4, i.y - 24, i.x + 4, i.y - 24, i.x + 4, i.y + 30, i.x - 4, i.y + 30};
+            // t310 vertical park/basketball-court fence: topmost segment starts at ground base (y-4) flush with horizontal fence top (zero invisible corner snag);
+            // stacked segments below extend upward to y-24 to seal up to 49px interior spacing, and end at y+31 flush with bottom horizontal fences
+            if (i.frame == 13) {
+                boolean hasAbove = false;
+                List<GameData.Inst> same = i.type.live;
+                for (int k = 0, n = same.size(); k < n; k++) {
+                    GameData.Inst o = same.get(k);
+                    if (o == i || o.dead || o.frame != 13) continue;
+                    double dy = i.y - o.y;
+                    if (dy > 0 && dy <= 56.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+                }
+                double top = hasAbove ? i.y - 24.0 : i.y - 4.0;
+                double bot = i.y + 31.0;
+                return new double[]{i.x - 3, top, i.x + 2, top, i.x + 2, bot, i.x - 3, bot};
+            }
         }
-        // t249 vertical chainlink fence: 76px vertical span (y-26..y+50) seals 68px stacked segments and corner pockets cleanly
-        if (i.type.index == 339 && i.frame == 7 && i.angle == 0) {
-            return new double[]{i.x - 12, i.y - 26, i.x - 3, i.y - 26, i.x - 3, i.y + 50, i.x - 12, i.y + 50};
+        // t249 vertical chainlink fence: topmost segment uses exact vanilla top (y-17) so top corners never protrude above horizontal t248;
+        // stacked segments below extend up to y-24 to seal 66-68px interior seams, with vanilla bottom (y+48)
+        if (i.type.index == 339 && i.angle == 0) {
+            if (i.frame == 7) {
+                boolean hasAbove = false;
+                List<GameData.Inst> same = i.type.live;
+                for (int k = 0, n = same.size(); k < n; k++) {
+                    GameData.Inst o = same.get(k);
+                    if (o == i || o.dead || o.frame != 7) continue;
+                    double dy = i.y - o.y;
+                    if (dy > 0 && dy <= 76.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+                }
+                double top = hasAbove ? i.y - 24.0 : i.y - 17.0;
+                double bot = i.y + 48.0;
+                return new double[]{i.x - 12, top, i.x - 3, top, i.x - 3, bot, i.x - 12, bot};
+            }
+            // t201 multi-tree forest cluster colliders (frames 17/21/22/23): cover every trunk base tightly so player & zombies cannot walk between or through the lower trunks
+            if (i.frame == 17) {
+                return new double[]{i.x - 52, i.y + 8, i.x - 16, i.y - 10, i.x + 58, i.y + 2, i.x + 48, i.y + 48, i.x + 10, i.y + 74, i.x - 12, i.y + 74, i.x - 42, i.y + 44};
+            }
+            if (i.frame == 21) {
+                return new double[]{i.x - 62, i.y + 14, i.x + 58, i.y + 14, i.x + 58, i.y + 58, i.x - 62, i.y + 58};
+            }
+            if (i.frame == 22) {
+                return new double[]{i.x - 52, i.y + 18, i.x - 10, i.y - 4, i.x + 54, i.y + 20, i.x + 54, i.y + 54, i.x + 18, i.y + 70, i.x - 26, i.y + 58, i.x - 52, i.y + 40};
+            }
+            if (i.frame == 23) {
+                return new double[]{i.x - 50, i.y + 10, i.x - 24, i.y - 6, i.x + 32, i.y - 6, i.x + 48, i.y + 14, i.x + 48, i.y + 64, i.x - 50, i.y + 64};
+            }
         }
         // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
         int ti = i.type.index;
@@ -1500,7 +1680,7 @@ public final class Lib {
     private static double[] playerCombatPoly(GameData.Inst p) {
         return new double[]{p.x - 8, p.y - 11, p.x + 8, p.y - 11, p.x + 8, p.y + 11, p.x - 8, p.y + 11};
     }
-    private static boolean overlaps(GameData.Inst a, GameData.Inst b) {
+    static boolean overlaps(GameData.Inst a, GameData.Inst b) {
         if (!a.collisionsEnabled || !b.collisionsEnabled) return false;
         double dx = b.x - a.x, dy = b.y - a.y, rr = Math.hypot(a.w, a.h) + Math.hypot(b.w, b.h);
         if (dx * dx + dy * dy > rr * rr) return false;                                          // cheap reject before any allocation
@@ -1598,7 +1778,7 @@ public final class Lib {
         }
     }
     /** True when the instance overlaps an enabled Solid object (other than itself), accelerated by spatial hash grid. */
-    private boolean solidHit(GameData.Inst in) {
+    boolean solidHit(GameData.Inst in) {
         if (!in.collisionsEnabled) return false;
         ensureSolidGrid();
         double[] mine = worldPoly(in);
@@ -1713,18 +1893,46 @@ public final class Lib {
         }
         return false;
     }
+    /** Direct LineOfSight check from src (using the given LOS behavior name) to target. */
+    boolean hasLosTo(GameData.Inst src, String behName, GameData.Inst target) {
+        if (src == null || target == null || src.dead || target.dead || src == target) return false;
+        if (e.layout != null && e.layout.name.equals("Map") && (src.y < -400 || target.y < -400)) return false;
+        double[] p = src.beh.get(behName);
+        if (p == null || p.length < 3) return false;
+        int obsMode = (int) p[0];
+        double range = p[1];
+        double dx = target.x - src.x, dy = target.y - src.y;
+        if (dx * dx + dy * dy > range * range) return false;
+        if (p[2] < 360.0) {
+            double halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
+            double ang = Math.atan2(dy, dx);
+            double diff = Math.abs(Math.atan2(Math.sin(ang - src.angle), Math.cos(ang - src.angle)));
+            if (diff > halfCone) return false;
+        }
+        List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(src.type.index + "|" + behName) : null;
+        return hasClearRay(src.x, src.y, target.x, target.y, src, target, obsMode, customObs);
+    }
     /** True when the line of sight ray from (x1,y1) to (x2,y2) is not blocked by any obstacle. */
     private boolean hasClearRay(double x1, double y1, double x2, double y2, GameData.Inst self, GameData.Inst target,
                                 int obsMode, List<GameData.Type> customObs) {
         double dx = x2 - x1, dy = y2 - y1;
         double d2 = dx * dx + dy * dy;
         if (d2 < 4.0) return true;
-        // For player item interaction (t184 -> ground item FAM_t918), trim the final 8px near the item so items sitting flush against indoor walls or dropped at player's feet aren't blocked by the wall behind them
-        if (self != null && self.type.index == 184 && target != null && target.type.families.contains(e.data.types.get(918))) {
-            double dist = Math.sqrt(d2);
-            if (dist <= 12.0) return true;
-            double keep = (dist - 8.0) / dist;
-            x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+        // For player interaction (t184 -> ground item FAM_t918 or flush world interactables like car trunks/pumps/bushes/cars/bunkers),
+        // trim the final 6-8px near the target so an interactable sitting flush against its own car/wall/base solid isn't self-blocked
+        if (self != null && self.type.index == 184 && target != null) {
+            int tti = target.type.index;
+            if (target.type.families.contains(e.data.types.get(918))) {
+                double dist = Math.sqrt(d2);
+                if (dist <= 12.0) return true;
+                double keep = (dist - 8.0) / dist;
+                x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+            } else if (tti == 232 || tti == 435 || tti == 287 || tti == 854 || tti == 940) {
+                double dist = Math.sqrt(d2);
+                if (dist <= 10.0) return true;
+                double keep = (dist - 6.0) / dist;
+                x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+            }
         }
         double sminx = Math.min(x1, x2), smaxx = Math.max(x1, x2), sminy = Math.min(y1, y2), smaxy = Math.max(y1, y2);
         if (obsMode == 0) {
@@ -1776,7 +1984,7 @@ public final class Lib {
     /** Construct 2 pushOutSolidNearest: pushes an overlapping instance out of solids to the nearest free pixel in 8 directions. */
     private static final double[] PUSH_DX = { 0, 1, 0, -1, 0.70710678, 0.70710678, -0.70710678, -0.70710678 };
     private static final double[] PUSH_DY = { -1, 0, 1, 0, -0.70710678, 0.70710678, 0.70710678, -0.70710678 };
-    private boolean pushOutSolidNearest(GameData.Inst in, int maxDist) {
+    boolean pushOutSolidNearest(GameData.Inst in, int maxDist) {
         if (e.solidTypes.isEmpty() || !solidHit(in)) return true;
         double ox = in.x, oy = in.y;
         for (int dist = 1; dist <= maxDist; dist++) {
@@ -2093,7 +2301,7 @@ public final class Lib {
                 GameData.Inst in = t.live.get(k);
                 if (in.dead || in.animStopped) continue;
                 if ((in.anim == null || !t.anims.containsKey(in.anim)) && !t.anims.isEmpty()) {
-                    in.anim = t.anims.keySet().iterator().next();
+                    in.anim = t.firstAnimName != null ? t.firstAnimName : t.anims.keySet().iterator().next();
                 }
                 if (in.anim == null) continue;
                 if (in.acache != in.anim) { in.acache = in.anim; in.afr = t.anims.get(in.anim); in.aap = t.animProps.get(in.anim); }
