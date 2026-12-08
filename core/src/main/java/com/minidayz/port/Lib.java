@@ -60,7 +60,8 @@ public final class Lib {
     /** Construct 2 per-type-behavior lists for LOS custom obstacles and Turret target types (shared across all instances of the type). */
     private final Map<String, List<GameData.Type>> losObstacles = new HashMap<String, List<GameData.Type>>();
     private final Map<String, List<GameData.Type>> turretTargets = new HashMap<String, List<GameData.Type>>();
-    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); markSolidGridDirty(); }
+    private final Map<Integer, double[]> zedSteer = new HashMap<Integer, double[]>();
+    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); markSolidGridDirty(); }
     void saveBehLists(java.io.DataOutputStream o) throws java.io.IOException {
         o.writeInt(losObstacles.size());
         for (Map.Entry<String, List<GameData.Type>> en : losObstacles.entrySet()) {
@@ -1180,13 +1181,55 @@ public final class Lib {
         }
         return null;
     }
-    private boolean zombieBlocked(GameData.Inst in, boolean zedOutdoor) {
-        return solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 8.0, 8.0, 4.0));
+    private boolean probeFree(GameData.Inst in, double x, double y) {
+        double sx = in.x, sy = in.y;
+        in.x = x; in.y = y;
+        boolean ok = !solidHit(in);
+        in.x = sx; in.y = sy;
+        return ok;
+    }
+    /** Probes both tangent directions along an obstacle (up to 160px) to find the shortest open route around a fence, car, or building corner toward (tx, ty). */
+    private double pickFlankAngle(GameData.Inst in, double ox, double oy, double tx, double ty, double want, boolean hitX, boolean hitY) {
+        double a1, a2;
+        if (hitX && !hitY) { a1 = Math.PI * 0.5; a2 = -Math.PI * 0.5; }
+        else if (hitY && !hitX) { a1 = 0.0; a2 = Math.PI; }
+        else { a1 = want + Math.PI * 0.5; a2 = want - Math.PI * 0.5; }
+        double[] cand = { a1, a2 };
+        double bestAng = a1;
+        double bestScore = Double.MAX_VALUE;
+        double wx = Math.cos(want), wy = Math.sin(want);
+        for (int ci = 0; ci < 2; ci++) {
+            double ang = cand[ci];
+            double cx = Math.cos(ang), cy = Math.sin(ang);
+            double score = 1e6;
+            boolean blocked = false;
+            int reached = 0;
+            for (int step = 1; step <= 10; step++) {
+                double px = ox + cx * (step * 16.0), py = oy + cy * (step * 16.0);
+                if (!probeFree(in, px, py)) { blocked = true; break; }
+                reached = step;
+                // Check if turning back toward target from this probe point is clear (found open end of fence/wall!)
+                if (probeFree(in, px + wx * 18.0, py + wy * 18.0) && probeFree(in, px + wx * 30.0, py + wy * 30.0)) {
+                    score = step * 16.0 + Math.hypot(tx - px, ty - py);
+                    break;
+                }
+            }
+            if (score >= 1e6) {
+                if (reached == 0) {
+                    score = 1e9;
+                } else {
+                    double ex = ox + cx * (reached * 16.0), ey = oy + cy * (reached * 16.0);
+                    score = (blocked ? 2000.0 : 500.0) + Math.hypot(tx - ex, ty - ey) - reached * 10.0;
+                }
+            }
+            if (score < bestScore) { bestScore = score; bestAng = ang; }
+        }
+        return bestAng;
     }
     private static final double[] ZED_STEER_OFFS = {
         Math.PI * 0.25, -Math.PI * 0.25,
-        Math.PI * 0.42, -Math.PI * 0.42,
-        Math.PI * 0.58, -Math.PI * 0.58
+        Math.PI * 0.45, -Math.PI * 0.45,
+        Math.PI * 0.65, -Math.PI * 0.65
     };
     private void bulletTick(GameData.Inst in, String name, double dt) {
         if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
@@ -1221,57 +1264,73 @@ public final class Lib {
             return;
         }
         GameData.Inst chaseTarget = zedOutdoor ? zombieChaseTarget(in, name) : null;
-        if (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 8.0, 8.0, 4.0)) e.pushOutOfOutdoorBuilding(in, 13.0);
         if (solidHit(in)) pushOutSolidNearest(in, 24);
         int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
         double sd = d / steps;
+        if (chaseTarget != null) {
+            double want = Math.atan2(chaseTarget.y - in.y, chaseTarget.x - in.x);
+            double[] mem = zedSteer.get(in.uid);
+            // If currently flanking around a fence/wall/building, check if direct route toward target is now completely clear
+            if (mem != null && e.time < mem[1]) {
+                double distT = Math.hypot(chaseTarget.x - in.x, chaseTarget.y - in.y);
+                double p1 = Math.min(7.0, distT), p2 = Math.min(15.0, distT), p3 = Math.min(24.0, distT);
+                if (probeFree(in, in.x + Math.cos(want) * p1, in.y + Math.sin(want) * p1)
+                        && probeFree(in, in.x + Math.cos(want) * p2, in.y + Math.sin(want) * p2)
+                        && probeFree(in, in.x + Math.cos(want) * p3, in.y + Math.sin(want) * p3)) {
+                    zedSteer.remove(in.uid);
+                    mem = null;
+                }
+            } else if (mem != null) {
+                zedSteer.remove(in.uid);
+                mem = null;
+            }
+            for (int s = 0; s < steps; s++) {
+                double ox = in.x, oy = in.y;
+                double moveAng = (mem != null) ? mem[0] : st[6];
+                double dx = Math.cos(moveAng) * sd, dy = Math.sin(moveAng) * sd;
+                in.x = ox + dx; in.y = oy + dy;
+                if (!solidHit(in)) {
+                    st[7] += Math.abs(sd);
+                    continue;
+                }
+                // Blocked! Probe both tangent sides around the fence/wall/building to decisively flank the nearest open end
+                in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
+                in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
+                in.x = ox; in.y = oy;
+                want = Math.atan2(chaseTarget.y - oy, chaseTarget.x - ox);
+                double flank = pickFlankAngle(in, ox, oy, chaseTarget.x, chaseTarget.y, want, hitX, hitY);
+                in.x = ox + Math.cos(flank) * sd; in.y = oy + Math.sin(flank) * sd;
+                boolean moved = !solidHit(in);
+                if (!moved) {
+                    for (int oi = 0; oi < ZED_STEER_OFFS.length; oi++) {
+                        double a = want + ZED_STEER_OFFS[oi];
+                        in.x = ox + Math.cos(a) * sd; in.y = oy + Math.sin(a) * sd;
+                        if (!solidHit(in)) { flank = a; moved = true; break; }
+                    }
+                    if (!moved) { in.x = ox; in.y = oy; }
+                }
+                if (moved) {
+                    st[7] += Math.abs(sd);
+                    mem = new double[]{ flank, e.time + 1.25 };
+                    zedSteer.put(in.uid, mem);
+                } else {
+                    zedSteer.remove(in.uid);
+                    mem = null;
+                    break;
+                }
+            }
+            return;
+        }
         for (int s = 0; s < steps; s++) {
             double ox = in.x, oy = in.y;
             double dx = Math.cos(st[6]) * sd, dy = Math.sin(st[6]) * sd;
             in.x = ox + dx; in.y = oy + dy;
-            boolean hitBoth = zombieBlocked(in, zedOutdoor);
-            if (!hitBoth) {
+            if (!solidHit(in)) {
                 st[7] += Math.abs(sd);
                 continue;
             }
-            in.x = ox + dx; in.y = oy; boolean hitX = zombieBlocked(in, zedOutdoor);
-            in.x = ox; in.y = oy + dy; boolean hitY = zombieBlocked(in, zedOutdoor);
-            if (chaseTarget != null) {
-                // Chasing zombie: glide smoothly around trees, fences, cars, and building exteriors toward the target
-                // without bouncing backwards or flipping in.angle away from the 180-deg MainLook vision cone
-                double toX = chaseTarget.x - ox, toY = chaseTarget.y - oy;
-                boolean moved = false;
-                if (hitX && !hitY) {
-                    double sy = Math.abs(dy) > 0.05 ? Math.signum(dy) : (toY >= 0 ? 1.0 : -1.0);
-                    in.x = ox; in.y = oy + sy * sd;
-                    if (!zombieBlocked(in, true)) { moved = true; }
-                    else {
-                        in.y = oy - sy * sd;
-                        if (!zombieBlocked(in, true)) moved = true;
-                        else { in.x = ox; in.y = oy; }
-                    }
-                } else if (hitY && !hitX) {
-                    double sx = Math.abs(dx) > 0.05 ? Math.signum(dx) : (toX >= 0 ? 1.0 : -1.0);
-                    in.x = ox + sx * sd; in.y = oy;
-                    if (!zombieBlocked(in, true)) { moved = true; }
-                    else {
-                        in.x = ox - sx * sd;
-                        if (!zombieBlocked(in, true)) moved = true;
-                        else { in.x = ox; in.y = oy; }
-                    }
-                } else {
-                    in.x = ox; in.y = oy;
-                    double want = Math.atan2(toY, toX);
-                    for (int oi = 0; oi < ZED_STEER_OFFS.length; oi++) {
-                        double a = want + ZED_STEER_OFFS[oi];
-                        in.x = ox + Math.cos(a) * sd; in.y = oy + Math.sin(a) * sd;
-                        if (!zombieBlocked(in, true)) { moved = true; break; }
-                    }
-                    if (!moved) { in.x = ox; in.y = oy; }
-                }
-                if (moved) st[7] += Math.abs(sd);
-                continue;
-            }
+            in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
+            in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
             if (hitX && !hitY) {
                 in.x = ox; in.y = oy + dy;
                 st[6] = Math.atan2(Math.sin(st[6]), -Math.cos(st[6]));
@@ -1283,7 +1342,7 @@ public final class Lib {
                 double nx = 0, ny = 0;
                 for (int dir = 0; dir < 8; dir++) {
                     in.x = ox + PUSH_DX[dir] * 5.0; in.y = oy + PUSH_DY[dir] * 5.0;
-                    if (!zombieBlocked(in, zedOutdoor)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
+                    if (!solidHit(in)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
                 }
                 in.x = ox; in.y = oy;
                 if (nx != 0 || ny != 0) {
@@ -1291,7 +1350,7 @@ public final class Lib {
                     if (zedOutdoor && nLen > 1e-6) {
                         double tx = ox + (nx / nLen) * 3.0, ty = oy + (ny / nLen) * 3.0;
                         in.x = tx; in.y = ty;
-                        if (zombieBlocked(in, true)) { in.x = ox; in.y = oy; }
+                        if (solidHit(in)) { in.x = ox; in.y = oy; }
                     }
                     double nAng = Math.atan2(ny, nx);
                     st[6] = nAng * 2.0 - Math.PI - st[6];

@@ -301,6 +301,11 @@ public final class Engine {
         active.clear(); activate(layout.sheet);
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
+        seenZedEyes.clear();
+        for (int k = 0; k < order.size(); k++) {
+            GameData.Inst zi = order.get(k);
+            if (!zi.dead && isZombieEye(zi.type.index)) seenZedEyes.add(zi.uid);
+        }
         lib.markSolidGridDirty();
     }
 
@@ -970,6 +975,25 @@ public final class Engine {
                 }
             }
         }
+        // 1b. Reap orphaned FAM_t941 zombie skins (e.g. policeman shooter t885 left behind when t713 is destroyed on spawn overlap)
+        // so frozen, untargetable ghost zombies with full HP bars can never linger on the map
+        for (int k = fam941.live.size() - 1; k >= 0; k--) {
+            GameData.Inst skin = fam941.live.get(k);
+            if (skin.dead || skin.y < -400) continue;
+            int eyeUid = skin.vars != null && skin.vars.length > 1 ? (int) Values.num(skin.vars[1]) : 0;
+            GameData.Inst eye = eyeUid > 0 ? byUid(eyeUid) : null;
+            boolean validLink = false;
+            if (eye != null && !eye.dead && isZombieEye(eye.type.index)) {
+                int backIdx = eye.type.index == 713 ? 3 : 2;
+                int backUid = eye.vars != null && eye.vars.length > backIdx ? (int) Values.num(eye.vars[backIdx]) : 0;
+                validLink = (backUid == skin.uid);
+            }
+            boolean deadHp = skin.vars != null && skin.vars.length > 0 && Values.num(skin.vars[0]) <= 0;
+            if (!validLink || deadHp) {
+                destroy(skin);
+                reapedAny = true;
+            }
+        }
         // 2. Container creatures/NPCs (wolf, deer, rabbit, dog, screamer, tank, bandit): keep partner skin strictly locked at (0,0)
         int[][] contPairs = {{468, 469}, {471, 472}, {608, 609}, {894, 892}, {709, 710}, {848, 847}, {827, 830}};
         String[] contPin = {"Pin", "Pin", "Pin", "Pin", "Pin", "Pin", "Pin2"};
@@ -1099,6 +1123,7 @@ public final class Engine {
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 48, 84, 124, 168, 216, 268 };
     private double lastTreeSweepTime = -10.0;
+    private final Set<Integer> seenZedEyes = new HashSet<Integer>();
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
     private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {
@@ -1213,16 +1238,20 @@ public final class Engine {
             if (!moved) break;
         }
     }
-    /** Keeps a zombie eye strictly outside all outdoor buildings and frees it if wedged inside a door/wall solid. */
+    /** Ensures newly spawned zombies never start inside a building or solid wall, while allowing active zombies to chase through alleys and open doorways without wedging in solids. */
     private void keepZombieOutdoorAndFree(GameData.Inst eye) {
-        boolean inBldg = overlapsOutdoorBuilding(eye.x, eye.y, 8.0, 8.0, 4.0);
-        boolean inSolid = lib.solidHit(eye);
-        if (!inBldg && !inSolid) return;
-        if (inBldg) pushOutOfOutdoorBuilding(eye, 14.0);
-        if (lib.solidHit(eye)) lib.pushOutSolidNearest(eye, 28);
-        if (overlapsOutdoorBuilding(eye.x, eye.y, 8.0, 8.0, 4.0) || lib.solidHit(eye)) {
+        boolean firstSeen = seenZedEyes.add(eye.uid);
+        if (firstSeen && overlapsOutdoorBuilding(eye.x, eye.y, 10.0, 10.0, 8.0)) {
             double[] safe = findSafeNpcSpawn(eye.x, eye.y);
             if (safe != null) { eye.x = safe[0]; eye.y = safe[1]; }
+            else pushOutOfOutdoorBuilding(eye, 14.0);
+        }
+        if (lib.solidHit(eye)) {
+            lib.pushOutSolidNearest(eye, 28);
+            if (lib.solidHit(eye)) {
+                double[] safe = findSafeNpcSpawn(eye.x, eye.y);
+                if (safe != null) { eye.x = safe[0]; eye.y = safe[1]; }
+            }
         }
     }
     /** True if a tree placed at (tx, ty) overlaps any car/wreck with either its trunk OR its full visual sprite canopy. */
@@ -1400,6 +1429,7 @@ public final class Engine {
                 double ah = Math.abs(ob.h);
                 if (ah <= 2.0) continue;
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
+                if (sweepOverlap && tid == 287) relocateBushClearOfTrees(ob);
                 double bot = ob.y + (1.0 - ob.hy) * ah;
                 double baseY = bot - Math.min(12.0, ah * 0.30);
                 GameData.Layer want = pb.y > baseY ? bg : fg;
@@ -1407,6 +1437,97 @@ public final class Engine {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
             }
+        }
+        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees, bushes & obstacles on both layers
+        sortVisibleLayerObstacles(bg, pb.x, pb.y);
+        sortVisibleLayerObstacles(fg, pb.x, pb.y);
+    }
+    /** True if a berry bush (t287) at (bx, by) visually overlaps any tree's tall canopy or trunk. */
+    private boolean bushOverlapsAnyTree(double bx, double by) {
+        for (int ti = 0; ti < TREE_TYPES.length; ti++) {
+            List<GameData.Inst> tlist = data.types.get(TREE_TYPES[ti]).live;
+            double off = TREE_TRUNK_OFF[ti];
+            for (int k = 0, n = tlist.size(); k < n; k++) {
+                GameData.Inst tr = tlist.get(k);
+                if (tr.dead || tr.y < -400) continue;
+                double aw = Math.abs(tr.w), ah = Math.abs(tr.h);
+                double tl = tr.x - tr.hx * aw - 4.0, trR = tl + aw + 8.0;
+                double tt = tr.y - tr.hy * ah - 4.0, tb = tr.y + off + 10.0;
+                if (bx >= tl && bx <= trR && by >= tt && by <= tb) return true;
+            }
+        }
+        return false;
+    }
+    /** Relocates a berry bush (t287) hidden inside a tall tree's canopy/trunk to the nearest clear grass spot. */
+    private void relocateBushClearOfTrees(GameData.Inst bush) {
+        if (!bushOverlapsAnyTree(bush.x, bush.y)) return;
+        double[] radii = { 34, 56, 80, 108 };
+        int startDir = (bush.uid * 7) % 12;
+        for (int ri = 0; ri < radii.length; ri++) {
+            double r = radii[ri];
+            for (int d = 0; d < 12; d++) {
+                double ang = ((startDir + d) % 12) * (Math.PI * 2.0 / 12.0);
+                double cx = bush.x + Math.cos(ang) * r, cy = bush.y + Math.sin(ang) * r;
+                if (layout == null || cx < 120 || cx > layout.w - 120 || cy < 120 || cy > layout.h - 120) continue;
+                if (bushOverlapsAnyTree(cx, cy)) continue;
+                if (overlapsOutdoorBuilding(cx, cy, 16.0, 16.0, 12.0)) continue;
+                if (overlapsCarOrWreck(cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0, 8.0)) continue;
+                if (lib.isPointInSolid(cx, cy, 12.0)) continue;
+                bush.x = cx; bush.y = cy;
+                return;
+            }
+        }
+    }
+    /** Returns the ground-base Y coordinate for depth-sortable world obstacles, or NaN for non-sortable types (e.g. building roofs). */
+    private static double sortableObstacleBaseY(GameData.Inst in) {
+        int ti = in.type.index;
+        if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
+        int tti = treeTypeIndex(ti);
+        if (tti >= 0) return in.y + TREE_TRUNK_OFF[tti];
+        for (int k = 0; k < DEPTH_OBSTACLE_TYPES.length; k++) {
+            if (DEPTH_OBSTACLE_TYPES[k] == ti) {
+                double ah = Math.abs(in.h);
+                double bot = in.y + (1.0 - in.hy) * ah;
+                return bot - Math.min(12.0, ah * 0.30);
+            }
+        }
+        return Double.NaN;
+    }
+    /** Sorts visible depth-sortable obstacles in-place within ly.insts by ascending ground-base Y without disturbing non-sortable layer items. */
+    private void sortVisibleLayerObstacles(GameData.Layer ly, double px, double py) {
+        List<GameData.Inst> insts = ly.insts;
+        int n = insts.size();
+        if (n < 2) return;
+        List<Integer> slots = new ArrayList<Integer>(48);
+        List<GameData.Inst> objs = new ArrayList<GameData.Inst>(48);
+        List<Double> ys = new ArrayList<Double>(48);
+        for (int k = 0; k < n; k++) {
+            GameData.Inst in = insts.get(k);
+            if (in.dead || !in.visible || in.y < -400) continue;
+            if (Math.abs(in.x - px) > 540 || Math.abs(in.y - py) > 380) continue;
+            double by = sortableObstacleBaseY(in);
+            if (Double.isNaN(by)) continue;
+            slots.add(k); objs.add(in); ys.add(by);
+        }
+        int m = objs.size();
+        if (m < 2) return;
+        // Insertion sort (nearly already sorted every tick -> O(m))
+        boolean changed = false;
+        for (int i = 1; i < m; i++) {
+            GameData.Inst cur = objs.get(i);
+            double cy = ys.get(i);
+            int j = i - 1;
+            while (j >= 0 && ys.get(j) > cy) {
+                objs.set(j + 1, objs.get(j));
+                ys.set(j + 1, ys.get(j));
+                j--;
+                changed = true;
+            }
+            objs.set(j + 1, cur);
+            ys.set(j + 1, cy);
+        }
+        if (changed) {
+            for (int i = 0; i < m; i++) insts.set(slots.get(i), objs.get(i));
         }
     }
     /** Destroys stale sub-menu overlays when dragging items, or orphan empty t642(sub_menu_title) boxes left with no buttons and blank text. */
@@ -1637,6 +1758,7 @@ public final class Engine {
         for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
+        seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
         menuOverlayClosing = false;
