@@ -11,7 +11,7 @@ Versioning scheme:
 ## [1.2.5] - 2026-12-07
 
 ### Added
-- **Tactile Backpack & Map/Notebook Pad Transitions (`Engine.java` & `Lib.java`):** Added `geardrop1` (open) and `geardrop2` (close) sound effects for the backpack (`t490`/`t22`), plus a smooth darkened backdrop dim (`0 -> 45%`) and weighty cubic ease-out rise & fade (`0.22s`) for both the Backpack and the Map/Notebook Pad (`t622`/`t603`).
+- **Tactile Backpack & Map/Notebook Pad Transitions (`Engine.java` & `Lib.java`):** Added `geardrop1` (open) and `geardrop2` (close) sound effects for the backpack (`t490`/`t22`), attenuated `pad_open` audio by 30% (`-3.1 dB`), and added a smooth darkened backdrop dim (`0 -> 45%`) with a crisp, unified cubic ease-out rise & fade for both the Backpack and the Map/Notebook Pad (`t622`/`t603`, revealed only after `Pad_load_page` populates the minimap so no blank paper flashes first).
 
 ### Fixed
 - **Solid Berry Bushes (`Engine.java` & `Lib.java`):** Made berry bushes (`t287`) physical solid world obstacles with a tight ground-base hitbox (`[x-10..x+10, y-2..y+8]`) and aligned depth base (`y + 3`) in **both** fruiting (`frame 1`) and empty (`frame 0`) states so characters & zombies collide with and walk naturally around them instead of walking through them, while preserving effortless berry harvesting and unobstructed LOS over low bushes.

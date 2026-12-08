@@ -1453,6 +1453,7 @@ public final class Lib {
     private void audioPlay(String name, boolean loop, double db, String tag, GameData.Type ot, double x, double y, boolean positional, double outerGainDb) {
         if (e.audio == null || name == null || name.isEmpty()) return;
         name = name.toLowerCase();
+        if (name.equals("pad_open")) db -= 3.1; // 30% softer notebook/map open & close sound (10^(-3.1/20) ~= 0.70)
         Snd s = new Snd(); s.tag = tag == null ? "" : tag.toLowerCase(); s.base = dbToGain(db); s.loop = loop; s.positional = positional;
         if (positional) { s.objType = ot; s.obj = ot == null ? null : first(ot); s.px = x; s.py = y; if (ot != null && s.obj == null) return; }
         double g = s.base, pan = 0.0;

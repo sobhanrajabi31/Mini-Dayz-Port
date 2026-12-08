@@ -302,7 +302,7 @@ public final class Engine {
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -741,10 +741,10 @@ public final class Engine {
             }
         }
     }
-    private boolean padWasOpen;
+    private boolean padWasOpen, padReady;
     private double padAnim = 1.0, padCurOffY = 0.0, padDimAlpha = 0.0;
     private GameData.Inst padDimInst;
-    private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 700, 794, 623, 408 };
+    private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 684, 700, 794, 869, 873, 874, 623, 408 };
     private static boolean isPinnedToAny(GameData.Inst in) {
         if (in == null || in.beh == null) return false;
         double[] p1 = in.beh.get("Pin");
@@ -752,10 +752,11 @@ public final class Engine {
         double[] p2 = in.beh.get("Pin2");
         return p2 != null && p2.length >= 5;
     }
-    /** Keeps invisible minimap pin anchor (t513) hidden, adds a smooth darkened backdrop dim + weighty cubic ease-out rise & fade on Map/Notebook Pad (t603) open, and syncs all pad chrome opacity. */
+    /** Keeps invisible minimap pin anchor (t513) hidden, hides the blank paper frame during Draw_pad's 0.1s page-load wait,
+     *  then reveals the complete Map/Notebook Pad (paper + minimap + tabs + markers) together in one crisp, sleek ease-out rise & fade over a smooth dark backdrop. */
     private void syncMapPadUi() {
         if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
-        // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; hiding it eliminates the dark box flash behind the "LOCAL MAP" title during fade-in
+        // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; keeping it invisible avoids any dark bar behind LOCAL MAP
         List<GameData.Inst> draggers = data.types.get(513).live;
         for (int k = 0, n = draggers.size(); k < n; k++) {
             GameData.Inst dr = draggers.get(k);
@@ -769,38 +770,54 @@ public final class Engine {
         }
         double stepDt = dt > 0 ? dt : 0.016;
         if (pad != null) {
+            boolean contentLoaded = Values.num(globals.get("Pad_on")) != 0;
             if (!padWasOpen) {
                 padWasOpen = true;
+                padReady = contentLoaded;
                 padAnim = 0.0;
                 padCurOffY = 0.0;
             }
-            if (padAnim < 1.0) {
-                padAnim = Math.min(1.0, padAnim + stepDt / 0.22);
-                double rem = 1.0 - padAnim;
-                double ease = 1.0 - rem * rem * rem;
-                double wantOffY = (1.0 - ease) * 26.0;
-                double deltaY = wantOffY - padCurOffY;
-                if (Math.abs(deltaY) > 1e-4) {
-                    pad.y += deltaY;
-                    for (int k = 0, n = draggers.size(); k < n; k++) {
-                        GameData.Inst dr = draggers.get(k);
-                        if (!dr.dead && dr.x > -400 && dr.y > -400) dr.y += deltaY;
-                    }
-                    for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
-                        int tid = PAD_CHROME_TYPES[ti];
-                        if (tid == 512) continue; // t512 minimap tiles follow t513 via Pin
-                        List<GameData.Inst> list = data.types.get(tid).live;
-                        for (int k = 0, n = list.size(); k < n; k++) {
-                            GameData.Inst in = list.get(k);
-                            if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
-                            if (!isPinnedToAny(in)) in.y += deltaY;
-                        }
-                    }
-                    padCurOffY = wantOffY;
-                }
-                pad.opacity = ease;
+            if (!padReady && contentLoaded) {
+                padReady = true;
+                padAnim = 0.0;
+                padCurOffY = 0.0;
             }
-            double padOp = pad.opacity;
+            double padOp;
+            if (!padReady) {
+                // Hold the blank paper & tabs invisible during Draw_pad's 0.1s Wait before Pad_load_page populates the minimap/content (zero blank-sheet flash!)
+                padOp = 0.0;
+                pad.opacity = 0.0;
+            } else {
+                if (padAnim < 1.0) {
+                    padAnim = Math.min(1.0, padAnim + stepDt / 0.18);
+                    double rem = 1.0 - padAnim;
+                    double ease = 1.0 - rem * rem * rem;
+                    double wantOffY = (1.0 - ease) * 18.0;
+                    double deltaY = wantOffY - padCurOffY;
+                    if (Math.abs(deltaY) > 1e-4) {
+                        pad.y += deltaY;
+                        for (int k = 0, n = draggers.size(); k < n; k++) {
+                            GameData.Inst dr = draggers.get(k);
+                            if (!dr.dead && dr.x > -400 && dr.y > -400) dr.y += deltaY;
+                        }
+                        for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
+                            int tid = PAD_CHROME_TYPES[ti];
+                            if (tid == 512) continue; // t512 minimap tiles follow t513 via Pin
+                            List<GameData.Inst> list = data.types.get(tid).live;
+                            for (int k = 0, n = list.size(); k < n; k++) {
+                                GameData.Inst in = list.get(k);
+                                if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                                if (!isPinnedToAny(in)) in.y += deltaY;
+                            }
+                        }
+                        padCurOffY = wantOffY;
+                    }
+                    pad.opacity = ease;
+                } else {
+                    pad.opacity = 1.0;
+                }
+                padOp = pad.opacity;
+            }
             for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
                 List<GameData.Inst> list = data.types.get(PAD_CHROME_TYPES[ti]).live;
                 for (int k = 0, n = list.size(); k < n; k++) {
@@ -809,15 +826,16 @@ public final class Engine {
                     in.opacity = padOp;
                 }
             }
-            padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.22));
+            padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.20));
         } else {
             if (padWasOpen) {
                 padWasOpen = false;
+                padReady = false;
                 padAnim = 1.0;
                 padCurOffY = 0.0;
             }
             if (padDimAlpha > 0.0) {
-                padDimAlpha = Math.max(0.0, padDimAlpha - stepDt * (0.45 / 0.18));
+                padDimAlpha = Math.max(0.0, padDimAlpha - stepDt * (0.45 / 0.16));
             }
         }
         // Maintain smooth darkened backdrop dim behind t603 on layer GUI_elements (not added to t333.live so event-sheet Destroy calls never affect it)
@@ -1947,7 +1965,7 @@ public final class Engine {
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
