@@ -301,6 +301,7 @@ public final class Engine {
         active.clear(); activate(layout.sheet);
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
+        invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -889,6 +890,99 @@ public final class Engine {
         for (int k = 0, n = l232.size(); k < n; k++) {
             GameData.Inst tr = l232.get(k);
             if (!tr.dead) tr.visible = (bestAction == 3 && tr == bestTrunk);
+        }
+    }
+    private boolean invWasOpen;
+    private double invAnim = 1.0, invSlideT = 1.0, invDimAlpha = 0.0, invTargetY = 0.0;
+    private GameData.Inst invDimInst;
+    private static final int[] INV_FADE_TYPES = { 22, 489, 495, 496, 497, 491, 492, 493, 494, 1, 5, 19, 24, 6, 763, 764, 769, 925 };
+    /** Adds tactile backpack audio (geardrop1 on open, geardrop2 on close), a smooth darkened backdrop dim, and a weighty cubic ease-out rise + fade on inventory open. */
+    private void syncInventoryFeel() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        GameData.Inst bg = firstLive(22);
+        boolean invNowOpen = (bg != null && bg.x > -400 && bg.y > -400);
+        if (invNowOpen && !invWasOpen) {
+            invWasOpen = true;
+            invAnim = 0.0;
+            invSlideT = 0.0;
+            invTargetY = bg.y;
+            lib.playSimpleSound("geardrop1", -2.5);
+        } else if (!invNowOpen && invWasOpen) {
+            invWasOpen = false;
+            invAnim = 1.0;
+            invSlideT = 1.0;
+            resetInventoryOpacity();
+            lib.playSimpleSound("geardrop2", -2.5);
+        }
+        double stepDt = dt > 0 ? dt : 0.016;
+        if (invNowOpen) {
+            if (invSlideT < 1.0) {
+                invSlideT = Math.min(1.0, invSlideT + stepDt / 0.09);
+                double rem = 1.0 - invSlideT;
+                double ease = 1.0 - rem * rem * rem;
+                bg.y = invTargetY + (1.0 - ease) * 24.0;
+            }
+            if (invAnim < 1.0) {
+                invAnim = Math.min(1.0, invAnim + stepDt / 0.22);
+                double rem = 1.0 - invAnim;
+                double ease = 1.0 - rem * rem * rem;
+                applyInventoryOpacity(ease);
+            }
+            invDimAlpha = Math.min(0.45, invDimAlpha + stepDt * (0.45 / 0.22));
+        } else if (invDimAlpha > 0.0) {
+            invDimAlpha = Math.max(0.0, invDimAlpha - stepDt * (0.45 / 0.18));
+        }
+        // Maintain dark backdrop dim behind t22 on layer GUI (not added to t333.live so event-sheet Destroy calls never affect it)
+        if (invDimAlpha > 0.004) {
+            GameData.Layer guiLy = bg != null && bg.layer != null ? bg.layer : null;
+            if (guiLy == null) {
+                for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("GUI")) { guiLy = layout.layers.get(k); break; }
+            }
+            if (guiLy != null) {
+                if (invDimInst == null || invDimInst.dead || invDimInst.layer != guiLy) {
+                    GameData.Type t333 = data.types.get(333);
+                    GameData.Inst tpl = defaults.get(t333);
+                    GameData.Inst dim = tpl != null ? tpl.copy() : new GameData.Inst();
+                    dim.type = t333; dim.uid = nextUid++; dim.dead = false;
+                    dim.visible = true; dim.angle = 0; dim.hx = 0; dim.hy = 0;
+                    dim.layer = guiLy;
+                    int idx = bg != null ? guiLy.insts.indexOf(bg) : 0;
+                    if (idx < 0) idx = 0;
+                    guiLy.insts.add(idx, dim);
+                    invDimInst = dim;
+                }
+                double[] tl = screenToLayer(guiLy, 0, 0), br = screenToLayer(guiLy, viewW, viewH);
+                invDimInst.x = tl[0] - 40.0; invDimInst.y = tl[1] - 40.0;
+                invDimInst.w = (br[0] - tl[0]) + 80.0; invDimInst.h = (br[1] - tl[1]) + 80.0;
+                invDimInst.opacity = invDimAlpha;
+                invDimInst.visible = true;
+            }
+        } else if (invDimInst != null) {
+            invDimInst.visible = false;
+            invDimInst.opacity = 0.0;
+        }
+    }
+    private void applyInventoryOpacity(double op) {
+        for (int ti = 0; ti < INV_FADE_TYPES.length; ti++) {
+            int tid = INV_FADE_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> list = data.types.get(tid).live;
+            for (int k = 0, n = list.size(); k < n; k++) {
+                GameData.Inst in = list.get(k);
+                if (in.dead || in.x < -400 || in.y < -400) continue;
+                in.opacity = op;
+            }
+        }
+    }
+    private void resetInventoryOpacity() {
+        for (int ti = 0; ti < INV_FADE_TYPES.length; ti++) {
+            int tid = INV_FADE_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> list = data.types.get(tid).live;
+            for (int k = 0, n = list.size(); k < n; k++) {
+                GameData.Inst in = list.get(k);
+                if (!in.dead) in.opacity = 1.0;
+            }
         }
     }
     private void updateStick() {
@@ -1758,6 +1852,7 @@ public final class Engine {
         for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
+        invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
@@ -1845,6 +1940,7 @@ public final class Engine {
         syncMenuUi();
         syncMapPadUi();
         syncNearestInteraction();
+        syncInventoryFeel();
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, etc.) on the exact same frame they move
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }

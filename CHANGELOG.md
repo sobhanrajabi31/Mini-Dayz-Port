@@ -10,6 +10,9 @@ Versioning scheme:
 
 ## [1.2.5] - 2026-12-07
 
+### Added (Experimental — Test Build)
+- **Backpack Tactile Open/Close Feel (`Engine.java` & `Lib.java`):** Added `geardrop1` sound on opening and `geardrop2` sound on closing the backpack (`t490`/`t22`), paired with a smooth darkened backdrop dim and weighty cubic ease-out rise & fade-in (`0.22s`) so the inventory feels grounded instead of snapping abruptly onto screen.
+
 ### Fixed
 - **Car Trunk / Hood Open Animation & Loot Drop in Joystick Mode (`Engine.java`):** Preserved explicitly narrowed SOL instances (`!t.solAll`) that are queued on `deathRow` until `clearDeathRow()` runs at the end of the top-level event (matching Construct 2's `DestroyInstance` semantics). Previously, `t232.Destroy()` inside the Joystick trunk-open event marked `t232` dead before the `IF t920.IsOverlapping(t232)` sub-event ran, causing trunks/hoods to play the open sound without animating open (`SetAnimFrame(1)`) or spawning loot (`Spawn_drop`).
 - **Ammo Stacking `"Mismatch"` Corruption (`Values.java` & `Engine.java`):** Fixed `Values.cmp` relational comparisons (`<`, `<=`, `>`, `>=`) between `String` and `Number` to follow JavaScript / Construct 2 `ToNumber` semantics (`NaN` for non-numeric strings like `"Mismatch"` or `"zero"` -> always `false`) instead of lexicographic string comparison. Previously, `"Mismatch" > 0` evaluated to `true`, causing `init_item_activation` to overwrite ammo slot counters (such as 12cal shotgun shells) with `"Mismatch"`; also guarded `"Mismatch"` in `handleGroundSubMenuTap` so ground ammo is never destroyed.
