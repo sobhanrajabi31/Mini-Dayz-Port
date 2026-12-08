@@ -1166,6 +1166,28 @@ public final class Lib {
             }
         }
     }
+    /** Returns the live chase target of an actively pursuing zombie (from its Turret target, or player for screamer t709), or null when wandering/idle. */
+    private GameData.Inst zombieChaseTarget(GameData.Inst in, String bulletName) {
+        if (!"attack".equals(bulletName)) return null;
+        double[] ts = in.beh.get("Turret");
+        if (ts != null && ts.length > 9 && ts[8] != 0 && ts[9] >= 0) {
+            GameData.Inst tgt = e.byUid((int) ts[9]);
+            if (tgt != null && !tgt.dead) return tgt;
+        }
+        if (in.type.index == 709 && in.vars != null && in.vars.length > 0 && Values.num(in.vars[0]) != 0) {
+            List<GameData.Inst> pbs = e.data.types.get(184).live;
+            for (int k = 0; k < pbs.size(); k++) if (!pbs.get(k).dead) return pbs.get(k);
+        }
+        return null;
+    }
+    private boolean zombieBlocked(GameData.Inst in, boolean zedOutdoor) {
+        return solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 8.0, 8.0, 4.0));
+    }
+    private static final double[] ZED_STEER_OFFS = {
+        Math.PI * 0.25, -Math.PI * 0.25,
+        Math.PI * 0.42, -Math.PI * 0.42,
+        Math.PI * 0.58, -Math.PI * 0.58
+    };
     private void bulletTick(GameData.Inst in, String name, double dt) {
         if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
         double[] st = bullet(in, name);
@@ -1198,7 +1220,8 @@ public final class Lib {
             st[7] += Math.abs(d);
             return;
         }
-        if (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0)) e.pushOutOfOutdoorBuilding(in, 14.0);
+        GameData.Inst chaseTarget = zedOutdoor ? zombieChaseTarget(in, name) : null;
+        if (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 8.0, 8.0, 4.0)) e.pushOutOfOutdoorBuilding(in, 13.0);
         if (solidHit(in)) pushOutSolidNearest(in, 24);
         int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
         double sd = d / steps;
@@ -1206,13 +1229,49 @@ public final class Lib {
             double ox = in.x, oy = in.y;
             double dx = Math.cos(st[6]) * sd, dy = Math.sin(st[6]) * sd;
             in.x = ox + dx; in.y = oy + dy;
-            boolean hitBoth = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
+            boolean hitBoth = zombieBlocked(in, zedOutdoor);
             if (!hitBoth) {
                 st[7] += Math.abs(sd);
                 continue;
             }
-            in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
-            in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in) || (zedOutdoor && e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0));
+            in.x = ox + dx; in.y = oy; boolean hitX = zombieBlocked(in, zedOutdoor);
+            in.x = ox; in.y = oy + dy; boolean hitY = zombieBlocked(in, zedOutdoor);
+            if (chaseTarget != null) {
+                // Chasing zombie: glide smoothly around trees, fences, cars, and building exteriors toward the target
+                // without bouncing backwards or flipping in.angle away from the 180-deg MainLook vision cone
+                double toX = chaseTarget.x - ox, toY = chaseTarget.y - oy;
+                boolean moved = false;
+                if (hitX && !hitY) {
+                    double sy = Math.abs(dy) > 0.05 ? Math.signum(dy) : (toY >= 0 ? 1.0 : -1.0);
+                    in.x = ox; in.y = oy + sy * sd;
+                    if (!zombieBlocked(in, true)) { moved = true; }
+                    else {
+                        in.y = oy - sy * sd;
+                        if (!zombieBlocked(in, true)) moved = true;
+                        else { in.x = ox; in.y = oy; }
+                    }
+                } else if (hitY && !hitX) {
+                    double sx = Math.abs(dx) > 0.05 ? Math.signum(dx) : (toX >= 0 ? 1.0 : -1.0);
+                    in.x = ox + sx * sd; in.y = oy;
+                    if (!zombieBlocked(in, true)) { moved = true; }
+                    else {
+                        in.x = ox - sx * sd;
+                        if (!zombieBlocked(in, true)) moved = true;
+                        else { in.x = ox; in.y = oy; }
+                    }
+                } else {
+                    in.x = ox; in.y = oy;
+                    double want = Math.atan2(toY, toX);
+                    for (int oi = 0; oi < ZED_STEER_OFFS.length; oi++) {
+                        double a = want + ZED_STEER_OFFS[oi];
+                        in.x = ox + Math.cos(a) * sd; in.y = oy + Math.sin(a) * sd;
+                        if (!zombieBlocked(in, true)) { moved = true; break; }
+                    }
+                    if (!moved) { in.x = ox; in.y = oy; }
+                }
+                if (moved) st[7] += Math.abs(sd);
+                continue;
+            }
             if (hitX && !hitY) {
                 in.x = ox; in.y = oy + dy;
                 st[6] = Math.atan2(Math.sin(st[6]), -Math.cos(st[6]));
@@ -1224,16 +1283,15 @@ public final class Lib {
                 double nx = 0, ny = 0;
                 for (int dir = 0; dir < 8; dir++) {
                     in.x = ox + PUSH_DX[dir] * 5.0; in.y = oy + PUSH_DY[dir] * 5.0;
-                    if (!solidHit(in) && (!zedOutdoor || !e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0))) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
+                    if (!zombieBlocked(in, zedOutdoor)) { nx += PUSH_DX[dir]; ny += PUSH_DY[dir]; }
                 }
                 in.x = ox; in.y = oy;
                 if (nx != 0 || ny != 0) {
                     double nLen = Math.hypot(nx, ny);
                     if (zedOutdoor && nLen > 1e-6) {
-                        // Nudge zombie cleanly away from doorway/wall corner so it never wedges in place
                         double tx = ox + (nx / nLen) * 3.0, ty = oy + (ny / nLen) * 3.0;
                         in.x = tx; in.y = ty;
-                        if (solidHit(in) || e.overlapsOutdoorBuilding(in.x, in.y, 10.0, 10.0, 6.0)) { in.x = ox; in.y = oy; }
+                        if (zombieBlocked(in, true)) { in.x = ox; in.y = oy; }
                     }
                     double nAng = Math.atan2(ny, nx);
                     st[6] = nAng * 2.0 - Math.PI - st[6];
@@ -1268,6 +1326,11 @@ public final class Lib {
             if (!still) break;
         }
         double fx = in.x, fy = in.y;
+        // For actively chasing zombies, push clear of the obstacle without flipping facing angle away from the 180-deg MainLook cone
+        if (e.isZombieEye(in.type.index) && zombieChaseTarget(in, "attack") != null) {
+            in.x = fx; in.y = fy;
+            return;
+        }
         in.x = fx + vx * 4.0; in.y = fy;
         boolean hitX = hitObj.type.plugin == GameData.P_TILEMAP ? tilemapHit(in, hitObj, worldPoly(in)) : overlaps(in, hitObj);
         in.x = fx; in.y = fy + vy * 4.0;
@@ -2155,7 +2218,7 @@ public final class Lib {
                 GameData.Inst in = t.live.get(k);
                 if (in.dead || in.animStopped) continue;
                 if ((in.anim == null || !t.anims.containsKey(in.anim)) && !t.anims.isEmpty()) {
-                    in.anim = t.anims.keySet().iterator().next();
+                    in.anim = t.firstAnimName != null ? t.firstAnimName : t.anims.keySet().iterator().next();
                 }
                 if (in.anim == null) continue;
                 if (in.acache != in.anim) { in.acache = in.anim; in.afr = t.anims.get(in.anim); in.aap = t.animProps.get(in.anim); }

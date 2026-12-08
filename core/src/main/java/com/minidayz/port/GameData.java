@@ -2,6 +2,7 @@ package com.minidayz.port;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,9 +32,10 @@ public final class GameData {
         public List<String> behaviorKinds = new ArrayList<String>();   // refs-table name of each behaviour
         public final List<Inst> live = new ArrayList<Inst>();           // living instances
         public boolean solAll = true; public List<Inst> sol = new ArrayList<Inst>();  // selected-object list
-        public Map<String, List<Frame>> anims = new HashMap<String, List<Frame>>();
-        public Map<String, double[]> animProps = new HashMap<String, double[]>();   // {speed, loop, repeatTo, pingpong}
+        public Map<String, List<Frame>> anims = new LinkedHashMap<String, List<Frame>>();
+        public Map<String, double[]> animProps = new LinkedHashMap<String, double[]>();   // {speed, loop, repeatTo, pingpong}
         public List<Frame> firstAnim;
+        public String firstAnimName;
     }
     public static final class Inst implements Cloneable {
         public Type type; public int uid;
@@ -112,9 +114,10 @@ public final class GameData {
                         if (f.size() > 10 && f.get(10) instanceof List && ((List<Object>) f.get(10)).size() >= 6) { List<Object> pl = (List<Object>) f.get(10); fr.poly = new double[pl.size()]; for (int q = 0; q < fr.poly.length; q++) fr.poly[q] = n(pl.get(q)); }
                         frames.add(fr);
                     }
-                    ty.anims.put((String) a.get(0), frames);
-                    ty.animProps.put((String) a.get(0), new double[]{n(a.get(1)), a.get(2) instanceof Boolean ? (((Boolean) a.get(2)) ? 1 : 0) : n(a.get(2)), n(a.get(4)), a.get(5) instanceof Boolean ? (((Boolean) a.get(5)) ? 1 : 0) : n(a.get(5))});
-                    if (ty.firstAnim == null) ty.firstAnim = frames;
+                    String aname = (String) a.get(0);
+                    ty.anims.put(aname, frames);
+                    ty.animProps.put(aname, new double[]{n(a.get(1)), a.get(2) instanceof Boolean ? (((Boolean) a.get(2)) ? 1 : 0) : n(a.get(2)), n(a.get(4)), a.get(5) instanceof Boolean ? (((Boolean) a.get(5)) ? 1 : 0) : n(a.get(5))});
+                    if (ty.firstAnim == null) { ty.firstAnim = frames; ty.firstAnimName = aname; }
                 }
             }
             if (ty.plugin == P_AUDIO && t.size() > 14 && t.get(14) instanceof List) {
