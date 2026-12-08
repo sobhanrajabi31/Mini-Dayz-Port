@@ -302,6 +302,7 @@ public final class Engine {
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
+        padWasOpen = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -740,10 +741,21 @@ public final class Engine {
             }
         }
     }
-    /** Keeps invisible minimap pin anchor (t513, dark 320x30 strip sitting behind LOCAL MAP title) hidden so it never flashes black through t603's fade-in, and syncs pad tabs/close opacity with t603. */
+    private boolean padWasOpen;
+    private double padAnim = 1.0, padCurOffY = 0.0, padDimAlpha = 0.0;
+    private GameData.Inst padDimInst;
+    private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 700, 794, 623, 408 };
+    private static boolean isPinnedToAny(GameData.Inst in) {
+        if (in == null || in.beh == null) return false;
+        double[] p1 = in.beh.get("Pin");
+        if (p1 != null && p1.length >= 5) return true;
+        double[] p2 = in.beh.get("Pin2");
+        return p2 != null && p2.length >= 5;
+    }
+    /** Keeps invisible minimap pin anchor (t513) hidden, adds a smooth darkened backdrop dim + weighty cubic ease-out rise & fade on Map/Notebook Pad (t603) open, and syncs all pad chrome opacity. */
     private void syncMapPadUi() {
-        if (layout == null || !layout.name.equals("Map")) return;
-        // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; hiding it eliminates the dark box flash behind the "LOCAL MAP" title during t603's 0.2s FadeIn
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        // t513 (minimap_dragger) is purely a Pin anchor on Gui_counters behind t603; hiding it eliminates the dark box flash behind the "LOCAL MAP" title during fade-in
         List<GameData.Inst> draggers = data.types.get(513).live;
         for (int k = 0, n = draggers.size(); k < n; k++) {
             GameData.Inst dr = draggers.get(k);
@@ -755,16 +767,95 @@ public final class Engine {
             GameData.Inst p = pads.get(k);
             if (!p.dead && p.layer != null && p.layer.name.equalsIgnoreCase("GUI_elements")) { pad = p; break; }
         }
-        if (pad == null) return;
-        double padOp = pad.opacity;
-        int[] padChrome = { 607, 430, 606, 428, 604, 605, 429, 512, 624, 700, 794 };
-        for (int ti = 0; ti < padChrome.length; ti++) {
-            List<GameData.Inst> list = data.types.get(padChrome[ti]).live;
-            for (int k = 0, n = list.size(); k < n; k++) {
-                GameData.Inst in = list.get(k);
-                if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
-                in.opacity = padOp;
+        double stepDt = dt > 0 ? dt : 0.016;
+        if (pad != null) {
+            if (!padWasOpen) {
+                padWasOpen = true;
+                padAnim = 0.0;
+                padCurOffY = 0.0;
             }
+            if (padAnim < 1.0) {
+                padAnim = Math.min(1.0, padAnim + stepDt / 0.22);
+                double rem = 1.0 - padAnim;
+                double ease = 1.0 - rem * rem * rem;
+                double wantOffY = (1.0 - ease) * 26.0;
+                double deltaY = wantOffY - padCurOffY;
+                if (Math.abs(deltaY) > 1e-4) {
+                    pad.y += deltaY;
+                    for (int k = 0, n = draggers.size(); k < n; k++) {
+                        GameData.Inst dr = draggers.get(k);
+                        if (!dr.dead && dr.x > -400 && dr.y > -400) dr.y += deltaY;
+                    }
+                    for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
+                        int tid = PAD_CHROME_TYPES[ti];
+                        if (tid == 512) continue; // t512 minimap tiles follow t513 via Pin
+                        List<GameData.Inst> list = data.types.get(tid).live;
+                        for (int k = 0, n = list.size(); k < n; k++) {
+                            GameData.Inst in = list.get(k);
+                            if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                            if (!isPinnedToAny(in)) in.y += deltaY;
+                        }
+                    }
+                    padCurOffY = wantOffY;
+                }
+                pad.opacity = ease;
+            }
+            double padOp = pad.opacity;
+            for (int ti = 0; ti < PAD_CHROME_TYPES.length; ti++) {
+                List<GameData.Inst> list = data.types.get(PAD_CHROME_TYPES[ti]).live;
+                for (int k = 0, n = list.size(); k < n; k++) {
+                    GameData.Inst in = list.get(k);
+                    if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                    in.opacity = padOp;
+                }
+            }
+            padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.22));
+        } else {
+            if (padWasOpen) {
+                padWasOpen = false;
+                padAnim = 1.0;
+                padCurOffY = 0.0;
+            }
+            if (padDimAlpha > 0.0) {
+                padDimAlpha = Math.max(0.0, padDimAlpha - stepDt * (0.45 / 0.18));
+            }
+        }
+        // Maintain smooth darkened backdrop dim behind t603 on layer GUI_elements (not added to t333.live so event-sheet Destroy calls never affect it)
+        if (padDimAlpha > 0.004) {
+            GameData.Layer padLy = pad != null && pad.layer != null ? pad.layer : null;
+            if (padLy == null) {
+                for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { padLy = layout.layers.get(k); break; }
+            }
+            if (padLy != null) {
+                if (padDimInst == null || padDimInst.dead || padDimInst.layer != padLy) {
+                    GameData.Type t333 = data.types.get(333);
+                    GameData.Inst tpl = defaults.get(t333);
+                    GameData.Inst dim = tpl != null ? tpl.copy() : new GameData.Inst();
+                    dim.type = t333; dim.uid = nextUid++; dim.dead = false;
+                    dim.visible = true; dim.angle = 0; dim.hx = 0; dim.hy = 0;
+                    dim.layer = padLy;
+                    int idx = pad != null ? padLy.insts.indexOf(pad) : 0;
+                    if (idx < 0) idx = 0;
+                    padLy.insts.add(idx, dim);
+                    padDimInst = dim;
+                } else if (pad != null) {
+                    int dimIdx = padLy.insts.indexOf(padDimInst);
+                    int padIdx = padLy.insts.indexOf(pad);
+                    if (padIdx >= 0 && dimIdx != padIdx - 1) {
+                        padLy.insts.remove(padDimInst);
+                        padIdx = padLy.insts.indexOf(pad);
+                        padLy.insts.add(Math.max(0, padIdx), padDimInst);
+                    }
+                }
+                double[] tl = screenToLayer(padLy, 0, 0), br = screenToLayer(padLy, viewW, viewH);
+                padDimInst.x = tl[0] - 40.0; padDimInst.y = tl[1] - 40.0;
+                padDimInst.w = (br[0] - tl[0]) + 80.0; padDimInst.h = (br[1] - tl[1]) + 80.0;
+                padDimInst.opacity = padDimAlpha;
+                padDimInst.visible = true;
+            }
+        } else if (padDimInst != null) {
+            padDimInst.visible = false;
+            padDimInst.opacity = 0.0;
         }
     }
     /** Picks the strictly closest valid interactable across ALL 8 interaction categories (items, gear, bunkers, bushes, car trunks, waterpumps, drivable cars, trees)
@@ -1525,7 +1616,7 @@ public final class Engine {
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
                 if (sweepOverlap && tid == 287) relocateBushClearOfTrees(ob);
                 double bot = ob.y + (1.0 - ob.hy) * ah;
-                double baseY = bot - Math.min(12.0, ah * 0.30);
+                double baseY = (tid == 287) ? (ob.y + 3.0) : (bot - Math.min(12.0, ah * 0.30));
                 GameData.Layer want = pb.y > baseY ? bg : fg;
                 if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
@@ -1566,8 +1657,9 @@ public final class Engine {
                 if (bushOverlapsAnyTree(cx, cy)) continue;
                 if (overlapsOutdoorBuilding(cx, cy, 16.0, 16.0, 12.0)) continue;
                 if (overlapsCarOrWreck(cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0, 8.0)) continue;
-                if (lib.isPointInSolid(cx, cy, 12.0)) continue;
+                if (lib.isPointInSolid(cx, cy, 12.0, bush)) continue;
                 bush.x = cx; bush.y = cy;
+                lib.markSolidGridDirty();
                 return;
             }
         }
@@ -1578,6 +1670,7 @@ public final class Engine {
         if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
         int tti = treeTypeIndex(ti);
         if (tti >= 0) return in.y + TREE_TRUNK_OFF[tti];
+        if (ti == 287) return in.y + 3.0;
         for (int k = 0; k < DEPTH_OBSTACLE_TYPES.length; k++) {
             if (DEPTH_OBSTACLE_TYPES[k] == ti) {
                 double ah = Math.abs(in.h);
@@ -1744,6 +1837,7 @@ public final class Engine {
             }
             if (tick) tickTypes.add(t); if (pin) pinTypes.add(t);
             for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_SOLID) { solidTypes.add(t); break; }
+            if (t.index == 287 && !solidTypes.contains(t)) solidTypes.add(t); // make berry bushes (empty & fruiting) solid physical obstacles
             for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); break; }
             boolean multi = false; for (List<GameData.Frame> fr : t.anims.values()) if (fr.size() > 1) multi = true;
             if (t.plugin == GameData.P_SPRITE && multi) animTypes.add(t);
@@ -1853,6 +1947,7 @@ public final class Engine {
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
+        padWasOpen = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
