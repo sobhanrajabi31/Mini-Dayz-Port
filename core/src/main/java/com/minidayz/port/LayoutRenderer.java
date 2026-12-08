@@ -1,6 +1,6 @@
 package com.minidayz.port;
 
-/** Draws one layout: Sprite, Tilemap, TiledBg, NinePatch and Text (particles / text boxes: later phases). */
+/** Draws one layout: Sprite, Tilemap, TiledBg, NinePatch, Text, SpriteFont2 and Particles. */
 public final class LayoutRenderer {
     public int drawn, skippedInvisible, unsupported;
     public final int[] unsupportedByPlugin = new int[32];
@@ -74,7 +74,7 @@ public final class LayoutRenderer {
     private void drawInst(GameData.Inst in, GameData.Layer ly, Gfx g, double vl, double vt, double vr, double vb) {
         GameData.Type t = in.type; double alpha = in.opacity * ly.opacity;
         double left = in.x - in.hx * in.w, top = in.y - in.hy * in.h;
-        if (t.plugin != GameData.P_TILEMAP) {                                // cheap rejection before any drawing / text wrapping work
+        if (t.plugin != GameData.P_TILEMAP && t.plugin != GameData.P_PARTICLES) { // cheap rejection before any drawing / text wrapping work
             if (alpha <= 0.003) return;
             double r = Math.abs(in.w) + Math.abs(in.h);
             if (in.x + r < vl || in.x - r > vr || in.y + r < vt || in.y - r > vb) return;
@@ -147,6 +147,25 @@ public final class LayoutRenderer {
             case GameData.P_SPRITEFONT:
                 if (!in.visible) { skippedInvisible++; return; }
                 drawSpriteFont(g, in, alpha, left, top); drawn++; return;
+            case GameData.P_PARTICLES: {
+                if (!in.visible || alpha <= 0.003 || t.tex == null) { skippedInvisible++; return; }
+                GameData.ParticleSystem ps = in.partSys;
+                if (ps == null || ps.count <= 0) return;
+                if (ps.boxR < vl || ps.boxL > vr || ps.boxB < vt || ps.boxT > vb) return;
+                int iw = g.imageWidth(t.tex), ih = g.imageHeight(t.tex);
+                if (iw <= 0 || ih <= 0) return;
+                for (int k = 0, n = ps.count; k < n; k++) {
+                    double sz = ps.psize[k];
+                    if (sz < 1.0) continue;
+                    double px = ps.px[k], py = ps.py[k], hs = sz * 0.5;
+                    if (px + hs < vl || px - hs > vr || py + hs < vt || py - hs > vb) continue;
+                    double curOp = alpha * ps.popacity[k];
+                    if (ps.destroyMode == 0 && ps.timeout > 0.0) curOp *= Math.max(0.0, 1.0 - ps.page[k] / ps.timeout);
+                    if (curOp <= 0.003) continue;
+                    g.sprite(t.tex, 0, 0, iw, ih, px, py, sz, sz, 0.5, 0.5, 0.0, curOp);
+                }
+                drawn++; return;
+            }
             default:
                 unsupported++; unsupportedByPlugin[t.plugin]++;
         }

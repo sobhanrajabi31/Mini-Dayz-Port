@@ -37,6 +37,126 @@ public final class GameData {
         public List<Frame> firstAnim;
         public String firstAnimName;
     }
+    /** Construct 2 Particles plugin runtime state (compact primitive arrays, zero per-particle GC allocation). */
+    public static final class ParticleSystem {
+        public static final int MAX_PARTICLES = 256;
+        public double rate, sprayCone, initSpeed, initSize, initOpacity, growRate;
+        public double xRandom, yRandom, speedRandom, sizeRandom, growRandom;
+        public double acc, g, lifeAngleRandom, lifeSpeedRandom, lifeOpacityRandom, timeout;
+        public int sprayType, destroyMode; // sprayType: 0=continuous, 1=one-shot; destroyMode: 0=fade, 1=timeout, 2=stopped
+        public boolean spraying = true, firstTick = true;
+        public double createCounter;
+        public final double[] px = new double[MAX_PARTICLES], py = new double[MAX_PARTICLES];
+        public final double[] pspeed = new double[MAX_PARTICLES], pangle = new double[MAX_PARTICLES];
+        public final double[] popacity = new double[MAX_PARTICLES], pgrow = new double[MAX_PARTICLES];
+        public final double[] psize = new double[MAX_PARTICLES], pgs = new double[MAX_PARTICLES];
+        public final double[] page = new double[MAX_PARTICLES];
+        public int count;
+        public double boxL, boxT, boxR, boxB;
+
+        public ParticleSystem(double[] props, double ix, double iy) {
+            if (props != null && props.length >= 19) {
+                rate = props[0];
+                sprayCone = Math.toRadians(props[1]);
+                sprayType = (int) props[2];
+                initSpeed = props[3];
+                initSize = props[4];
+                initOpacity = props[5] / 100.0;
+                growRate = props[6];
+                xRandom = props[7];
+                yRandom = props[8];
+                speedRandom = props[9];
+                sizeRandom = props[10];
+                growRandom = props[11];
+                acc = props[12];
+                g = props[13];
+                lifeAngleRandom = props[14];
+                lifeSpeedRandom = props[15];
+                lifeOpacityRandom = props[16];
+                destroyMode = (int) props[17];
+                timeout = props[18];
+            } else {
+                rate = 0; initSize = 8; initOpacity = 1.0; timeout = 1.0;
+            }
+            boxL = boxR = ix; boxT = boxB = iy;
+            if (sprayType == 1) {
+                int n = Math.max(0, Math.min(MAX_PARTICLES, (int) Math.round(rate)));
+                for (int k = 0; k < n; k++) {
+                    px[k] = ix; py[k] = iy; popacity[k] = 0.0; psize[k] = initSize;
+                }
+                count = n;
+            }
+        }
+
+        public void setRate(double r, double ix, double iy) {
+            rate = Math.max(0.0, r);
+            if (sprayType == 1 && firstTick) {
+                int want = Math.max(0, Math.min(MAX_PARTICLES, (int) Math.round(rate)));
+                for (int k = count; k < want; k++) {
+                    px[k] = ix; py[k] = iy; popacity[k] = 0.0; psize[k] = initSize;
+                }
+                count = want;
+            }
+        }
+
+        public void initParticle(int k, double ox, double oy, double oang) {
+            px[k] = ox - xRandom * 0.5 + Math.random() * xRandom;
+            py[k] = oy - yRandom * 0.5 + Math.random() * yRandom;
+            pspeed[k] = initSpeed - speedRandom * 0.5 + Math.random() * speedRandom;
+            pangle[k] = oang - sprayCone * 0.5 + Math.random() * sprayCone;
+            popacity[k] = initOpacity;
+            psize[k] = initSize - sizeRandom * 0.5 + Math.random() * sizeRandom;
+            pgrow[k] = growRate - growRandom * 0.5 + Math.random() * growRandom;
+            pgs[k] = 0.0;
+            page[k] = 0.0;
+        }
+
+        /** Advances particles by dt seconds; returns true when a one-shot emitter has finished and should be destroyed. */
+        public boolean tick(double ox, double oy, double oang, double dt, boolean skipEmit) {
+            if (sprayType == 0 && spraying && !skipEmit && rate > 0 && dt > 0) {
+                createCounter += dt * rate;
+                int n = (int) Math.floor(createCounter);
+                createCounter -= n;
+                if (n > 32) n = 32;
+                for (int k = 0; k < n && count < MAX_PARTICLES; k++) {
+                    initParticle(count++, ox, oy, oang);
+                }
+            }
+            boxL = boxR = ox; boxT = boxB = oy;
+            int j = 0;
+            for (int k = 0; k < count; k++) {
+                if (sprayType == 1 && firstTick) initParticle(k, ox, oy, oang);
+                double x = px[k], y = py[k], sp = pspeed[k], ang = pangle[k];
+                double op = popacity[k], gr = pgrow[k], sz = psize[k], gs = pgs[k], ag = page[k];
+                x += Math.cos(ang) * sp * dt;
+                y += Math.sin(ang) * sp * dt + gs * dt;
+                sp += acc * dt;
+                sz += gr * dt;
+                gs += g * dt;
+                ag += dt;
+                if (sz < 1.0) continue;
+                if (lifeAngleRandom != 0.0) ang += (Math.random() - 0.5) * lifeAngleRandom * dt;
+                if (lifeSpeedRandom != 0.0) sp += (Math.random() - 0.5) * lifeSpeedRandom * dt;
+                if (lifeOpacityRandom != 0.0) {
+                    op += (Math.random() - 0.5) * lifeOpacityRandom * dt;
+                    if (op < 0.0) op = 0.0; else if (op > 1.0) op = 1.0;
+                }
+                if (destroyMode <= 1 && ag >= timeout) continue;
+                if (destroyMode == 2 && sp <= 0.0) continue;
+                px[j] = x; py[j] = y; pspeed[j] = sp; pangle[j] = ang;
+                popacity[j] = op; pgrow[j] = gr; psize[j] = sz; pgs[j] = gs; page[j] = ag;
+                double hs = sz * 0.5;
+                if (x - hs < boxL) boxL = x - hs;
+                if (x + hs > boxR) boxR = x + hs;
+                if (y - hs < boxT) boxT = y - hs;
+                if (y + hs > boxB) boxB = y + hs;
+                j++;
+            }
+            count = j;
+            firstTick = false;
+            return sprayType == 1 && count == 0;
+        }
+    }
     public static final class Inst implements Cloneable {
         public Type type; public int uid;
         public double x, y, w, h, angle, opacity, hx, hy;
@@ -49,7 +169,7 @@ public final class GameData {
         public String acache; public List<Frame> afr; public double[] aap;       // cached animation lookup
         public java.util.Map<String, double[]> beh = new java.util.HashMap<String, double[]>();   // behaviour state by behaviour name
         public Inst copy() {
-            try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; if (tiles != null) c.tiles = tiles.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
+            try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; c.partSys = null; if (tiles != null) c.tiles = tiles.clone(); if (partInitProps != null) c.partInitProps = partInitProps.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
                   for (java.util.Map.Entry<String, double[]> e : beh.entrySet()) c.beh.put(e.getKey(), e.getValue().clone()); return c;
             } catch (CloneNotSupportedException e) { throw new RuntimeException(e); }
         }
@@ -57,6 +177,8 @@ public final class GameData {
         public String text, font, color; public int halign, valign, lineOffset;
         // SpriteFont2
         public int sfCharW, sfCharH, sfCharSpace, sfLineH; public double sfScale = 1.0, sfHueShift; public String sfCharset;
+        // Particles
+        public double[] partInitProps; public ParticleSystem partSys;
         // Tilemap
         public int mapW, mapH, tileW, tileH, tileXOff, tileYOff, tileXSp, tileYSp; public int[] tiles;
         // NinePatch
@@ -201,6 +323,11 @@ public final class GameData {
                                 in.mapW = i(tm.get(0)); in.mapH = i(tm.get(1)); in.tiles = rle((String) tm.get(2), in.mapW * in.mapH);
                             }
                             break;
+                        case P_PARTICLES: {
+                            in.partInitProps = new double[pr.size()];
+                            for (int k = 0; k < pr.size(); k++) in.partInitProps[k] = n(pr.get(k));
+                            break;
+                        }
                         default: break;
                     }
                     ly.insts.add(in);

@@ -36,14 +36,14 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.6";
+    public static final String PORT_VERSION = "1.2.7";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
     private double menuOverlayAlpha = 0.0;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
     final List<GameData.Type> tickTypes = new ArrayList<GameData.Type>(), pinTypes = new ArrayList<GameData.Type>(), animTypes = new ArrayList<GameData.Type>();
-    final List<GameData.Type> dragTypes = new ArrayList<GameData.Type>();
+    final List<GameData.Type> dragTypes = new ArrayList<GameData.Type>(), particleTypes = new ArrayList<GameData.Type>();
     final List<Object[]> scrollTypes = new ArrayList<Object[]>();                 // {type, behaviour name}
     final Map<Integer, GameData.Inst> uidMap = new HashMap<Integer, GameData.Inst>();
     final Map<String, String> lowerCache = new HashMap<String, String>();
@@ -319,6 +319,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -1329,6 +1330,83 @@ public final class Engine {
         boolean show = stickTouch != -1;
         for (int t : new int[]{T_BASE, T_HANDLE, T_SHADOW}) for (GameData.Inst i : data.types.get(t).live) i.visible = show;
     }
+    private boolean wasInCar;
+    private int lastDrivenCarUid = -1;
+    /** Keeps vehicle entry/exit clean (safe door-side exit unstuck, clears floating joystick on entry, clamps vehicle buttons inside screen bounds). */
+    private void syncVehicleState() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Inst pc = firstLive(172), pb = firstLive(184);
+        if (pc == null || pb == null) return;
+        boolean inCar = pc.vars != null && pc.vars.length > 44 && Values.num(pc.vars[44]) != 0;
+        int carUid = pc.vars != null && pc.vars.length > 45 ? (int) Values.num(pc.vars[45]) : -1;
+        if (inCar) {
+            if (!wasInCar) {
+                wasInCar = true;
+                stickTouch = -1; // dismiss floating joystick immediately on entering a vehicle
+            }
+            if (carUid > 0) lastDrivenCarUid = carUid;
+            // Ensure stick_pos_X/Y have sane on-screen defaults so vehicle pedals (t802/t803) and wheel buttons (t800/t801) never spawn off-screen
+            GameData.Layer uiLy = null;
+            for (int k = 0; k < layout.layers.size(); k++) {
+                if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { uiLy = layout.layers.get(k); break; }
+            }
+            if (uiLy != null) {
+                double[] tl = screenToLayer(uiLy, 0, 0), br = screenToLayer(uiLy, viewW, viewH);
+                double sx = Values.num(globals.get("stick_pos_X")), sy = Values.num(globals.get("stick_pos_Y"));
+                double minX = tl[0] + 64.0, maxX = br[0] - 64.0;
+                double minY = tl[1] + 95.0, maxY = br[1] - 95.0;
+                if (sx < minX || sx > maxX) globals.put("stick_pos_X", tl[0] + Math.max(72.0, (br[0] - tl[0]) * 0.14));
+                if (sy < minY || sy > maxY) globals.put("stick_pos_Y", tl[1] + (br[1] - tl[1]) * 0.68);
+                // Keep live driving controls (t800..804) comfortably inside the visible viewport on every Android aspect ratio
+                int[] btnIds = { 800, 801, 802, 803, 804 };
+                for (int bi = 0; bi < btnIds.length; bi++) {
+                    List<GameData.Inst> bl = data.types.get(btnIds[bi]).live;
+                    for (int k = 0, n = bl.size(); k < n; k++) {
+                        GameData.Inst b = bl.get(k);
+                        if (b.dead || b.layer != uiLy) continue;
+                        double bw = Math.abs(b.w), bh = Math.abs(b.h);
+                        double left = b.x - b.hx * bw, top = b.y - b.hy * bh;
+                        if (left < tl[0] + 8.0) b.x += (tl[0] + 8.0) - left;
+                        else if (left + bw > br[0] - 8.0) b.x -= (left + bw) - (br[0] - 8.0);
+                        if (top < tl[1] + 8.0) b.y += (tl[1] + 8.0) - top;
+                        else if (top + bh > br[1] - 8.0) b.y -= (top + bh) - (br[1] - 8.0);
+                    }
+                }
+            }
+        } else if (wasInCar) {
+            wasInCar = false;
+            // Player just exited a vehicle: Game_events leaves t184 at the center of the solid car body!
+            // Place t184 cleanly outside the side door (left/right perpendicular to car angle) on guaranteed solid-free ground.
+            if (lib.solidHit(pb)) {
+                GameData.Inst car = lastDrivenCarUid > 0 ? byUid(lastDrivenCarUid) : null;
+                double ang = (car != null && !car.dead) ? car.angle : 0.0;
+                double cx = (car != null && !car.dead) ? car.x : pb.x;
+                double cy = (car != null && !car.dead) ? car.y : pb.y;
+                double px = -Math.sin(ang), py = Math.cos(ang); // perpendicular (door side)
+                double fx = Math.cos(ang), fy = Math.sin(ang);  // forward/backward fallback
+                double[] dists = { 34.0, 44.0, 56.0, 68.0 };
+                double[][] dirs = { { px, py }, { -px, -py }, { fx, fy }, { -fx, -fy } };
+                boolean freed = false;
+                for (int ri = 0; ri < dists.length && !freed; ri++) {
+                    for (int di = 0; di < dirs.length; di++) {
+                        pb.x = cx + dirs[di][0] * dists[ri];
+                        pb.y = cy + dirs[di][1] * dists[ri];
+                        if (!lib.solidHit(pb) && !overlapsOutdoorBuilding(pb.x, pb.y, 10.0, 10.0, 4.0)) {
+                            freed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!freed) {
+                    pb.x = cx; pb.y = cy;
+                    lib.pushOutSolidNearest(pb, 80);
+                }
+                pc.x = pb.x; pc.y = pb.y;
+                syncPlayerRig();
+            }
+            lastDrivenCarUid = -1;
+        }
+    }
     /** Ensures player skin, hands, and worn clothing never stay stuck on a looping run_* animation while the player is stationary. */
     private void syncIdlePlayerAnims() {
         if (layout == null || !layout.name.equals("Map")) return;
@@ -1689,17 +1767,24 @@ public final class Engine {
     }
     /** True if a tree placed at (tx, ty) overlaps any car/wreck with either its trunk OR its full visual sprite canopy. */
     private boolean treeVisualOverlapsCar(GameData.Inst tr, double tx, double ty, double trunkOff) {
+        return treeVisualOverlapsCar(tr, tx, ty, trunkOff, false);
+    }
+    private boolean treeVisualOverlapsCar(GameData.Inst tr, double tx, double ty, double trunkOff, boolean skipDrivable) {
         double aw = Math.abs(tr.w), ah = Math.abs(tr.h);
         double minx = tx - tr.hx * aw, miny = ty - tr.hy * ah;
         double maxx = minx + aw, maxy = miny + ah;
-        if (overlapsCarOrWreck(minx, miny, maxx, maxy, 8.0)) return true;
+        if (overlapsCarOrWreck(minx, miny, maxx, maxy, 8.0, skipDrivable)) return true;
         double by = ty + trunkOff;
-        return overlapsCarOrWreck(tx - 24.0, by - 32.0, tx + 24.0, by + 14.0, 18.0);
+        return overlapsCarOrWreck(tx - 24.0, by - 32.0, tx + 24.0, by + 14.0, 18.0, skipDrivable);
     }
     /** True if a box overlaps any static car, wrecked vehicle, crash site, or drivable vehicle expanded by margin. */
     private boolean overlapsCarOrWreck(double minx, double miny, double maxx, double maxy, double margin) {
+        return overlapsCarOrWreck(minx, miny, maxx, maxy, margin, false);
+    }
+    private boolean overlapsCarOrWreck(double minx, double miny, double maxx, double maxy, double margin, boolean skipDrivable) {
         for (int ti = 0; ti < CAR_WRECK_TYPES.length; ti++) {
             int tid = CAR_WRECK_TYPES[ti];
+            if (skipDrivable && (tid == 805 || tid == 806 || tid == 812 || tid == 813)) continue;
             if (tid >= data.types.size()) continue;
             List<GameData.Inst> clist = data.types.get(tid).live;
             for (int k = 0, n = clist.size(); k < n; k++) {
@@ -1840,7 +1925,7 @@ public final class Engine {
                 if (tr.dead || !tr.visible || tr.layer == null || tr.y < -400) continue;
                 double trunkY = tr.y + off;
                 if (Math.abs(tr.x - pb.x) > 520 || Math.abs(trunkY - pb.y) > 340) continue;
-                if (sweepOverlap && (treeVisualOverlapsCar(tr, tr.x, tr.y, off)
+                if (sweepOverlap && (treeVisualOverlapsCar(tr, tr.x, tr.y, off, true)
                         || overlapsOutdoorBuilding(tr.x, trunkY, 22.0, 18.0, 14.0))) {
                     if (!relocateTreeToFreeSpot(tr, off)) { destroyTreeWithCollider(tr); continue; }
                     trunkY = tr.y + off;
@@ -1864,7 +1949,8 @@ public final class Engine {
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
                 double bot = ob.y + (1.0 - ob.hy) * ah;
                 double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x) : (bot - Math.min(12.0, ah * 0.30));
-                GameData.Layer want = pb.y > baseY ? bg : fg;
+                GameData.Layer want = (wasInCar && (tid == 805 || tid == 813) && Math.hypot(ob.x - pb.x, ob.y - pb.y) < 36.0)
+                        ? fg : (pb.y > baseY ? bg : fg);
                 if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
@@ -2109,6 +2195,7 @@ public final class Engine {
             for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); break; }
             boolean multi = false; for (List<GameData.Frame> fr : t.anims.values()) if (fr.size() > 1) multi = true;
             if (t.plugin == GameData.P_SPRITE && multi) animTypes.add(t);
+            if (t.plugin == GameData.P_PARTICLES) particleTypes.add(t);
         }
         for (Sheet s : ev.sheets) sheets.put(s.name, s);
         for (Sheet s : ev.sheets) {
@@ -2217,6 +2304,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
@@ -2299,6 +2387,7 @@ public final class Engine {
         lib.endTick();
         syncIdlePlayerAnims();
         syncPlayerRig();
+        syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();
         hideEmptyOrStaleSubMenu(false);
