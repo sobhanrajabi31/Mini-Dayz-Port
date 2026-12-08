@@ -10,6 +10,9 @@ Versioning scheme:
 
 ## [1.2.6] - 2026-12-08
 
+### Changed
+- **Clean Android Launcher Name (`android/AndroidManifest.xml`):** Set `android:label` to `Mini DayZ` so the installed app appears cleanly in the Android app drawer while keeping release APK filenames versioned.
+
 ### Removed
 - **Complete External URL, Telemetry, OAuth & Social/Promo Link Scrub (`android/assets/data.js` & `OfflinePolicy.java`):**
   - Removed all 35 external network and browser actions from `android/assets/data.js`, including Treasure Data telemetry POSTs & `X-TD-Write-Key` headers (`Game_events`, `Menu_Events`, `Everywere`), DeltaDNA telemetry POSTs (`Game_events`), Bohemia Account OAuth token/user requests & embedded OAuth `client_id`/`client_secret` credentials (`Login_events`), and Bohemia Store / Account external browser redirects (`Login_events`).
