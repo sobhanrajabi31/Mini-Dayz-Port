@@ -1739,7 +1739,7 @@ public final class Engine {
                 if (ah <= 2.0) continue;
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
                 double bot = ob.y + (1.0 - ob.hy) * ah;
-                double baseY = bot - Math.min(12.0, ah * 0.30);
+                double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x) : (bot - Math.min(12.0, ah * 0.30));
                 GameData.Layer want = pb.y > baseY ? bg : fg;
                 if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
@@ -1799,12 +1799,23 @@ public final class Engine {
             }
         }
     }
+    /** Ground-contact Y threshold for multi-tree forest clusters (t201 frames 0..3) following each cluster's front trunk line so approaching from below never draws trees over the player. */
+    private static double treeBlockBaseY(GameData.Inst ob, double refX) {
+        switch (ob.frame) {
+            case 0: return ob.y + 66.0 - Math.min(34.0, Math.abs(refX - ob.x) * 0.65);
+            case 1: return ob.y + 48.0;
+            case 2: return ob.y + 60.0 - Math.min(26.0, Math.abs(refX - (ob.x + 8.0)) * 0.45);
+            case 3: return ob.y + 54.0;
+            default: return ob.y + 54.0;
+        }
+    }
     /** Returns the ground-base Y coordinate for depth-sortable world obstacles, or NaN for non-sortable types (e.g. building roofs). */
     private static double sortableObstacleBaseY(GameData.Inst in) {
         int ti = in.type.index;
         if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
         int tti = treeTypeIndex(ti);
         if (tti >= 0) return in.y + TREE_TRUNK_OFF[tti];
+        if (ti == 201) return treeBlockBaseY(in, in.x);
         for (int k = 0; k < DEPTH_OBSTACLE_TYPES.length; k++) {
             if (DEPTH_OBSTACLE_TYPES[k] == ti) {
                 double ah = Math.abs(in.h);

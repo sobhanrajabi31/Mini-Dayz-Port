@@ -1585,18 +1585,33 @@ public final class Lib {
         }
         // t249 vertical chainlink fence: topmost segment uses exact vanilla top (y-17) so top corners never protrude above horizontal t248;
         // stacked segments below extend up to y-24 to seal 66-68px interior seams, with vanilla bottom (y+48)
-        if (i.type.index == 339 && i.frame == 7 && i.angle == 0) {
-            boolean hasAbove = false;
-            List<GameData.Inst> same = i.type.live;
-            for (int k = 0, n = same.size(); k < n; k++) {
-                GameData.Inst o = same.get(k);
-                if (o == i || o.dead || o.frame != 7) continue;
-                double dy = i.y - o.y;
-                if (dy > 0 && dy <= 76.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+        if (i.type.index == 339 && i.angle == 0) {
+            if (i.frame == 7) {
+                boolean hasAbove = false;
+                List<GameData.Inst> same = i.type.live;
+                for (int k = 0, n = same.size(); k < n; k++) {
+                    GameData.Inst o = same.get(k);
+                    if (o == i || o.dead || o.frame != 7) continue;
+                    double dy = i.y - o.y;
+                    if (dy > 0 && dy <= 76.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+                }
+                double top = hasAbove ? i.y - 24.0 : i.y - 17.0;
+                double bot = i.y + 48.0;
+                return new double[]{i.x - 12, top, i.x - 3, top, i.x - 3, bot, i.x - 12, bot};
             }
-            double top = hasAbove ? i.y - 24.0 : i.y - 17.0;
-            double bot = i.y + 48.0;
-            return new double[]{i.x - 12, top, i.x - 3, top, i.x - 3, bot, i.x - 12, bot};
+            // t201 multi-tree forest cluster colliders (frames 17/21/22/23): cover every trunk base tightly so player & zombies cannot walk between or through the lower trunks
+            if (i.frame == 17) {
+                return new double[]{i.x - 52, i.y + 8, i.x - 16, i.y - 10, i.x + 58, i.y + 2, i.x + 48, i.y + 48, i.x + 10, i.y + 74, i.x - 12, i.y + 74, i.x - 42, i.y + 44};
+            }
+            if (i.frame == 21) {
+                return new double[]{i.x - 62, i.y + 14, i.x + 58, i.y + 14, i.x + 58, i.y + 58, i.x - 62, i.y + 58};
+            }
+            if (i.frame == 22) {
+                return new double[]{i.x - 52, i.y + 18, i.x - 10, i.y - 4, i.x + 54, i.y + 20, i.x + 54, i.y + 54, i.x + 18, i.y + 70, i.x - 26, i.y + 58, i.x - 52, i.y + 40};
+            }
+            if (i.frame == 23) {
+                return new double[]{i.x - 50, i.y + 10, i.x - 24, i.y - 6, i.x + 32, i.y - 6, i.x + 48, i.y + 14, i.x + 48, i.y + 64, i.x - 50, i.y + 64};
+            }
         }
         // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
         int ti = i.type.index;
