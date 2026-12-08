@@ -761,6 +761,131 @@ public final class Engine {
             }
         }
     }
+    /** Picks the strictly closest valid interactable across ALL 8 interaction categories (items, gear, bunkers, bushes, car trunks, waterpumps, drivable cars, trees)
+     *  so the interact button (t505) never prefers a farther object due to loot_checker2's fixed overwrite order, and updates responsively every tick. */
+    private void syncNearestInteraction() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        if (!isGroupActive("loot_checker2")) return;
+        GameData.Inst btn = firstLive(505), pb = firstLive(184), pcb = firstLive(172);
+        if (btn == null || pb == null || pcb == null) return;
+        boolean isMap = layout.name.equals("Map");
+        if (isMap && pb.y < -400) return;
+        double px = pb.x, py = pb.y;
+        int bestAction = 0;
+        double bestDist = Double.MAX_VALUE;
+        GameData.Inst bestTrunk = null;
+
+        // 5: ground inventory item (t912)
+        List<GameData.Inst> l912 = data.types.get(912).live;
+        for (int k = 0, n = l912.size(); k < n; k++) {
+            GameData.Inst it = l912.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d > 100.0 || d >= bestDist) continue;
+            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 5; }
+        }
+        // 6: ground gear/weapon item (t909: v0==0 && v5<=0)
+        List<GameData.Inst> l909 = data.types.get(909).live;
+        for (int k = 0, n = l909.size(); k < n; k++) {
+            GameData.Inst it = l909.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            if (it.vars == null || it.vars.length <= 5 || Values.num(it.vars[0]) != 0 || Values.num(it.vars[5]) > 0) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d > 100.0 || d >= bestDist) continue;
+            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 6; }
+        }
+        // 1: bunker / boat / special interact (t940 — nearest t940 overall must have v1!=0 to match t505 tap's PickDistance)
+        GameData.Inst near940 = null; double near940D = Double.MAX_VALUE;
+        List<GameData.Inst> l940 = data.types.get(940).live;
+        for (int k = 0, n = l940.size(); k < n; k++) {
+            GameData.Inst it = l940.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d < near940D) { near940D = d; near940 = it; }
+        }
+        if (near940 != null && near940D <= 100.0 && near940D < bestDist
+                && near940.vars != null && near940.vars.length > 1 && Values.num(near940.vars[1]) != 0
+                && lib.hasLosTo(pb, "interactor", near940)) {
+            bestDist = near940D; bestAction = 1;
+        }
+        // 2: berry bush (t287 — nearest t287 overall must have frame==1 to match t505 tap's PickDistance)
+        GameData.Inst near287 = null; double near287D = Double.MAX_VALUE;
+        List<GameData.Inst> l287 = data.types.get(287).live;
+        for (int k = 0, n = l287.size(); k < n; k++) {
+            GameData.Inst it = l287.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d < near287D) { near287D = d; near287 = it; }
+        }
+        if (near287 != null && near287D <= 100.0 && near287D < bestDist
+                && near287.frame == 1 && lib.hasLosTo(pb, "interactor", near287)) {
+            bestDist = near287D; bestAction = 2;
+        }
+        // 3: car trunk / hood (t232)
+        GameData.Inst near232 = null; double near232D = Double.MAX_VALUE;
+        List<GameData.Inst> l232 = data.types.get(232).live;
+        for (int k = 0, n = l232.size(); k < n; k++) {
+            GameData.Inst it = l232.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d < near232D) { near232D = d; near232 = it; }
+        }
+        if (near232 != null && near232D <= 55.0 && near232D < bestDist
+                && (lib.hasLosTo(pb, "interactor", near232) || Lib.overlaps(pcb, near232))) {
+            bestDist = near232D; bestAction = 3; bestTrunk = near232;
+        }
+        // 4: waterpump (t435)
+        GameData.Inst near435 = null; double near435D = Double.MAX_VALUE;
+        List<GameData.Inst> l435 = data.types.get(435).live;
+        for (int k = 0, n = l435.size(); k < n; k++) {
+            GameData.Inst it = l435.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d < near435D) { near435D = d; near435 = it; }
+        }
+        if (near435 != null && near435D <= 100.0 && near435D < bestDist
+                && lib.hasLosTo(pb, "interactor", near435)) {
+            bestDist = near435D; bestAction = 4;
+        }
+        // 8: drivable car / vehicle interact (t854)
+        GameData.Inst near854 = null; double near854D = Double.MAX_VALUE;
+        List<GameData.Inst> l854 = data.types.get(854).live;
+        for (int k = 0, n = l854.size(); k < n; k++) {
+            GameData.Inst it = l854.get(k);
+            if (it.dead || (isMap && it.y < -400)) continue;
+            double d = Math.hypot(it.x - px, it.y - py);
+            if (d < near854D) { near854D = d; near854 = it; }
+        }
+        if (near854 != null && near854D <= 100.0 && near854D < bestDist
+                && (lib.hasLosTo(pb, "interactor", near854) || Lib.overlaps(pcb, near854))) {
+            bestDist = near854D; bestAction = 8;
+        }
+        // 7: chop tree (t336 frame 10, only when holding an axe: pcb.v3==0 && (pcb.v4==1 || pcb.v4==5))
+        if (pcb.vars != null && pcb.vars.length > 4 && Values.num(pcb.vars[3]) == 0
+                && (Values.num(pcb.vars[4]) == 1 || Values.num(pcb.vars[4]) == 5)) {
+            List<GameData.Inst> l336 = data.types.get(336).live;
+            for (int k = 0, n = l336.size(); k < n; k++) {
+                GameData.Inst it = l336.get(k);
+                if (it.dead || it.frame != 10 || (isMap && it.y < -400)) continue;
+                double d = Math.hypot(it.x - px, it.y - py);
+                if (d > 100.0 || d >= bestDist) continue;
+                if (lib.hasLosTo(pb, "interactor", it)) { bestDist = d; bestAction = 7; }
+            }
+        }
+
+        globals.put("avalible_interaction", (double) bestAction);
+        if (bestAction > 0) {
+            btn.opacity = 1.0;
+            btn.frame = bestAction;
+        } else {
+            btn.opacity = 0.5;
+            btn.frame = 6;
+        }
+        for (int k = 0, n = l232.size(); k < n; k++) {
+            GameData.Inst tr = l232.get(k);
+            if (!tr.dead) tr.visible = (bestAction == 3 && tr == bestTrunk);
+        }
+    }
     private void updateStick() {
         if (!floatingStick || layout == null || !layout.name.equals("Map")) return;
         boolean show = stickTouch != -1;
@@ -1597,6 +1722,7 @@ public final class Engine {
         hideEmptyOrStaleSubMenu(false);
         syncMenuUi();
         syncMapPadUi();
+        syncNearestInteraction();
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, etc.) on the exact same frame they move
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }

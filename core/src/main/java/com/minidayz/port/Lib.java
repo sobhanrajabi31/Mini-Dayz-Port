@@ -1436,12 +1436,36 @@ public final class Lib {
             if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
             if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
             if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
-            // t310 vertical park/basketball-court fence: full 54px vertical span (y-24..y+30) seals 49px stacked segments with zero walkable gap
-            if (i.frame == 13) return new double[]{i.x - 4, i.y - 24, i.x + 4, i.y - 24, i.x + 4, i.y + 30, i.x - 4, i.y + 30};
+            // t310 vertical park/basketball-court fence: topmost segment starts at ground base (y-4) flush with horizontal fence top (zero invisible corner snag);
+            // stacked segments below extend upward to y-24 to seal up to 49px interior spacing, and end at y+31 flush with bottom horizontal fences
+            if (i.frame == 13) {
+                boolean hasAbove = false;
+                List<GameData.Inst> same = i.type.live;
+                for (int k = 0, n = same.size(); k < n; k++) {
+                    GameData.Inst o = same.get(k);
+                    if (o == i || o.dead || o.frame != 13) continue;
+                    double dy = i.y - o.y;
+                    if (dy > 0 && dy <= 56.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+                }
+                double top = hasAbove ? i.y - 24.0 : i.y - 4.0;
+                double bot = i.y + 31.0;
+                return new double[]{i.x - 3, top, i.x + 2, top, i.x + 2, bot, i.x - 3, bot};
+            }
         }
-        // t249 vertical chainlink fence: 76px vertical span (y-26..y+50) seals 68px stacked segments and corner pockets cleanly
+        // t249 vertical chainlink fence: topmost segment uses exact vanilla top (y-17) so top corners never protrude above horizontal t248;
+        // stacked segments below extend up to y-24 to seal 66-68px interior seams, with vanilla bottom (y+48)
         if (i.type.index == 339 && i.frame == 7 && i.angle == 0) {
-            return new double[]{i.x - 12, i.y - 26, i.x - 3, i.y - 26, i.x - 3, i.y + 50, i.x - 12, i.y + 50};
+            boolean hasAbove = false;
+            List<GameData.Inst> same = i.type.live;
+            for (int k = 0, n = same.size(); k < n; k++) {
+                GameData.Inst o = same.get(k);
+                if (o == i || o.dead || o.frame != 7) continue;
+                double dy = i.y - o.y;
+                if (dy > 0 && dy <= 76.0 && Math.abs(o.x - i.x) <= 8.0) { hasAbove = true; break; }
+            }
+            double top = hasAbove ? i.y - 24.0 : i.y - 17.0;
+            double bot = i.y + 48.0;
+            return new double[]{i.x - 12, top, i.x - 3, top, i.x - 3, bot, i.x - 12, bot};
         }
         // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
         int ti = i.type.index;
@@ -1510,7 +1534,7 @@ public final class Lib {
     private static double[] playerCombatPoly(GameData.Inst p) {
         return new double[]{p.x - 8, p.y - 11, p.x + 8, p.y - 11, p.x + 8, p.y + 11, p.x - 8, p.y + 11};
     }
-    private static boolean overlaps(GameData.Inst a, GameData.Inst b) {
+    static boolean overlaps(GameData.Inst a, GameData.Inst b) {
         if (!a.collisionsEnabled || !b.collisionsEnabled) return false;
         double dx = b.x - a.x, dy = b.y - a.y, rr = Math.hypot(a.w, a.h) + Math.hypot(b.w, b.h);
         if (dx * dx + dy * dy > rr * rr) return false;                                          // cheap reject before any allocation
@@ -1723,18 +1747,46 @@ public final class Lib {
         }
         return false;
     }
+    /** Direct LineOfSight check from src (using the given LOS behavior name) to target. */
+    boolean hasLosTo(GameData.Inst src, String behName, GameData.Inst target) {
+        if (src == null || target == null || src.dead || target.dead || src == target) return false;
+        if (e.layout != null && e.layout.name.equals("Map") && (src.y < -400 || target.y < -400)) return false;
+        double[] p = src.beh.get(behName);
+        if (p == null || p.length < 3) return false;
+        int obsMode = (int) p[0];
+        double range = p[1];
+        double dx = target.x - src.x, dy = target.y - src.y;
+        if (dx * dx + dy * dy > range * range) return false;
+        if (p[2] < 360.0) {
+            double halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
+            double ang = Math.atan2(dy, dx);
+            double diff = Math.abs(Math.atan2(Math.sin(ang - src.angle), Math.cos(ang - src.angle)));
+            if (diff > halfCone) return false;
+        }
+        List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(src.type.index + "|" + behName) : null;
+        return hasClearRay(src.x, src.y, target.x, target.y, src, target, obsMode, customObs);
+    }
     /** True when the line of sight ray from (x1,y1) to (x2,y2) is not blocked by any obstacle. */
     private boolean hasClearRay(double x1, double y1, double x2, double y2, GameData.Inst self, GameData.Inst target,
                                 int obsMode, List<GameData.Type> customObs) {
         double dx = x2 - x1, dy = y2 - y1;
         double d2 = dx * dx + dy * dy;
         if (d2 < 4.0) return true;
-        // For player item interaction (t184 -> ground item FAM_t918), trim the final 8px near the item so items sitting flush against indoor walls or dropped at player's feet aren't blocked by the wall behind them
-        if (self != null && self.type.index == 184 && target != null && target.type.families.contains(e.data.types.get(918))) {
-            double dist = Math.sqrt(d2);
-            if (dist <= 12.0) return true;
-            double keep = (dist - 8.0) / dist;
-            x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+        // For player interaction (t184 -> ground item FAM_t918 or flush world interactables like car trunks/pumps/bushes/cars/bunkers),
+        // trim the final 6-8px near the target so an interactable sitting flush against its own car/wall/base solid isn't self-blocked
+        if (self != null && self.type.index == 184 && target != null) {
+            int tti = target.type.index;
+            if (target.type.families.contains(e.data.types.get(918))) {
+                double dist = Math.sqrt(d2);
+                if (dist <= 12.0) return true;
+                double keep = (dist - 8.0) / dist;
+                x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+            } else if (tti == 232 || tti == 435 || tti == 287 || tti == 854 || tti == 940) {
+                double dist = Math.sqrt(d2);
+                if (dist <= 10.0) return true;
+                double keep = (dist - 6.0) / dist;
+                x2 = x1 + dx * keep; y2 = y1 + dy * keep;
+            }
         }
         double sminx = Math.min(x1, x2), smaxx = Math.max(x1, x2), sminy = Math.min(y1, y2), smaxy = Math.max(y1, y2);
         if (obsMode == 0) {
