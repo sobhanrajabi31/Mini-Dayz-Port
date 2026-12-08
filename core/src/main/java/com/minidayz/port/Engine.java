@@ -303,6 +303,7 @@ public final class Engine {
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -776,6 +777,7 @@ public final class Engine {
                 padReady = contentLoaded;
                 padAnim = 0.0;
                 padCurOffY = 0.0;
+                invDimAlpha = 0.0; pauseDimAlpha = 0.0;
             }
             if (!padReady && contentLoaded) {
                 padReady = true;
@@ -1015,6 +1017,7 @@ public final class Engine {
             invAnim = 0.0;
             invSlideT = 0.0;
             invTargetY = bg.y;
+            padDimAlpha = 0.0; pauseDimAlpha = 0.0;
             lib.playSimpleSound("geardrop1", -2.5);
         } else if (!invNowOpen && invWasOpen) {
             invWasOpen = false;
@@ -1092,6 +1095,109 @@ public final class Engine {
                 GameData.Inst in = list.get(k);
                 if (!in.dead) in.opacity = 1.0;
             }
+        }
+    }
+    private double rawDt = 0.016;
+    private boolean pauseWasOpen;
+    private double pauseAnim = 1.0, pauseCurOffY = 0.0, pauseDimAlpha = 0.0;
+    private GameData.Inst pauseDimInst;
+    private static final int[] PAUSE_UI_TYPES = { 623, 408, 654, 633, 720, 721, 846 };
+    /** Adds the same smooth darkened backdrop dim, sleek cubic ease-out rise & fade, and subtle tactile audio to the Pause/Settings menu (t279 -> t431), using unscaled rawDt so it animates smoothly even when timeScale=0. */
+    private void syncPauseMenuFeel() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        GameData.Inst panel = null;
+        List<GameData.Inst> panels = data.types.get(431).live;
+        for (int k = 0, n = panels.size(); k < n; k++) {
+            GameData.Inst p = panels.get(k);
+            if (!p.dead && p.layer != null && p.layer.name.equalsIgnoreCase("GUI_elements") && p.x > -400 && p.y > -400) {
+                panel = p;
+                break;
+            }
+        }
+        double stepDt = rawDt > 0 ? rawDt : 0.016;
+        if (panel != null) {
+            if (!pauseWasOpen) {
+                pauseWasOpen = true;
+                pauseAnim = 0.0;
+                pauseCurOffY = 0.0;
+                invDimAlpha = 0.0; padDimAlpha = 0.0;
+                lib.playSimpleSound("pad_page", -2.0);
+            }
+            if (pauseAnim < 1.0) {
+                pauseAnim = Math.min(1.0, pauseAnim + stepDt / 0.18);
+                double rem = 1.0 - pauseAnim;
+                double ease = 1.0 - rem * rem * rem;
+                double wantOffY = (1.0 - ease) * 18.0;
+                double deltaY = wantOffY - pauseCurOffY;
+                if (Math.abs(deltaY) > 1e-4) {
+                    panel.y += deltaY;
+                    for (int ti = 0; ti < PAUSE_UI_TYPES.length; ti++) {
+                        List<GameData.Inst> list = data.types.get(PAUSE_UI_TYPES[ti]).live;
+                        for (int k = 0, n = list.size(); k < n; k++) {
+                            GameData.Inst in = list.get(k);
+                            if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                            if (!isPinnedToAny(in)) in.y += deltaY;
+                        }
+                    }
+                    pauseCurOffY = wantOffY;
+                }
+                panel.opacity = ease;
+                for (int ti = 0; ti < PAUSE_UI_TYPES.length; ti++) {
+                    List<GameData.Inst> list = data.types.get(PAUSE_UI_TYPES[ti]).live;
+                    for (int k = 0, n = list.size(); k < n; k++) {
+                        GameData.Inst in = list.get(k);
+                        if (in.dead || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                        in.opacity = ease;
+                    }
+                }
+            }
+            pauseDimAlpha = Math.min(0.45, pauseDimAlpha + stepDt * (0.45 / 0.18));
+        } else {
+            if (pauseWasOpen) {
+                pauseWasOpen = false;
+                pauseAnim = 1.0;
+                pauseCurOffY = 0.0;
+                lib.playSimpleSound("pad_page", -3.0);
+            }
+            if (pauseDimAlpha > 0.0) {
+                pauseDimAlpha = Math.max(0.0, pauseDimAlpha - stepDt * (0.45 / 0.16));
+            }
+        }
+        if (pauseDimAlpha > 0.004) {
+            GameData.Layer pLy = panel != null && panel.layer != null ? panel.layer : null;
+            if (pLy == null) {
+                for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { pLy = layout.layers.get(k); break; }
+            }
+            if (pLy != null) {
+                if (pauseDimInst == null || pauseDimInst.dead || pauseDimInst.layer != pLy) {
+                    GameData.Type t333 = data.types.get(333);
+                    GameData.Inst tpl = defaults.get(t333);
+                    GameData.Inst dim = tpl != null ? tpl.copy() : new GameData.Inst();
+                    dim.type = t333; dim.uid = nextUid++; dim.dead = false;
+                    dim.visible = true; dim.angle = 0; dim.hx = 0; dim.hy = 0;
+                    dim.layer = pLy;
+                    int idx = panel != null ? pLy.insts.indexOf(panel) : 0;
+                    if (idx < 0) idx = 0;
+                    pLy.insts.add(idx, dim);
+                    pauseDimInst = dim;
+                } else if (panel != null) {
+                    int dimIdx = pLy.insts.indexOf(pauseDimInst);
+                    int panIdx = pLy.insts.indexOf(panel);
+                    if (panIdx >= 0 && dimIdx != panIdx - 1) {
+                        pLy.insts.remove(pauseDimInst);
+                        panIdx = pLy.insts.indexOf(panel);
+                        pLy.insts.add(Math.max(0, panIdx), pauseDimInst);
+                    }
+                }
+                double[] tl = screenToLayer(pLy, 0, 0), br = screenToLayer(pLy, viewW, viewH);
+                pauseDimInst.x = tl[0] - 40.0; pauseDimInst.y = tl[1] - 40.0;
+                pauseDimInst.w = (br[0] - tl[0]) + 80.0; pauseDimInst.h = (br[1] - tl[1]) + 80.0;
+                pauseDimInst.opacity = pauseDimAlpha;
+                pauseDimInst.visible = true;
+            }
+        } else if (pauseDimInst != null) {
+            pauseDimInst.visible = false;
+            pauseDimInst.opacity = 0.0;
         }
     }
     private void updateStick() {
@@ -1975,6 +2081,7 @@ public final class Engine {
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padAnim = 1.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
@@ -2042,6 +2149,7 @@ public final class Engine {
 
     // ------------------------------------------------------------------ main loop
     public void tick(double dtSeconds) {
+        rawDt = Math.min(0.05, Math.max(0.0, dtSeconds));
         dt = dtSeconds * timeScale; time += dt; tickCount++;
         long a0 = prof == null ? 0 : System.nanoTime();
         lib.updateBehaviors(dt);
@@ -2063,6 +2171,7 @@ public final class Engine {
         syncMapPadUi();
         syncNearestInteraction();
         syncInventoryFeel();
+        syncPauseMenuFeel();
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, etc.) on the exact same frame they move
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }

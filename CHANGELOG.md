@@ -11,7 +11,7 @@ Versioning scheme:
 ## [1.2.5] - 2026-12-07
 
 ### Added
-- **Tactile Backpack & Map/Notebook Pad Transitions (`Engine.java` & `Lib.java`):** Added `geardrop1` (open) and `geardrop2` (close) sound effects for the backpack (`t490`/`t22`), attenuated `pad_open` audio by 30% (`-3.1 dB`), and added a smooth darkened backdrop dim (`0 -> 45%`) with a crisp, unified cubic ease-out rise & fade for both the Backpack and the Map/Notebook Pad (`t622`/`t603`, revealed only after `Pad_load_page` populates the minimap so no blank paper flashes first).
+- **Tactile Backpack, Map/Notebook Pad & Pause/Settings Menu Transitions (`Engine.java` & `Lib.java`):** Added `geardrop1` (open) and `geardrop2` (close) sound effects for the backpack (`t490`/`t22`), attenuated `pad_open` audio by 30% (`-3.1 dB`), added subtle `pad_page` feedback for the in-game Settings/Pause menu (`t279`/`t431`), and added a unified smooth darkened backdrop dim (`0 -> 45%`) with a crisp cubic ease-out rise & fade across all three overlays (using unscaled `rawDt` for the paused Settings menu and deferring the Map Pad reveal until `Pad_load_page` finishes so no blank paper flashes first).
 
 ### Fixed
 - **Berry Bush Layering & Harvesting (`Engine.java`):** Removed berry bushes (`t287`) from foreground depth-obstacle sorting (`DEPTH_OBSTACLE_TYPES`) and locked them onto the ground layer (`items_on_ground`) below the player in both fruiting (`frame 1`) and empty (`frame 0`) states so characters always walk cleanly over them (never underneath) and berry harvesting works seamlessly, while still relocating bushes clear of tall tree canopies.
