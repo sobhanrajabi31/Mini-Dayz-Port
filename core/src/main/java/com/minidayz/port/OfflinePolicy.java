@@ -1,9 +1,9 @@
 package com.minidayz.port;
 
 /**
- * The game is fully OFFLINE. Everything that could talk to a server or open a web page is removed here.
- * Audit of the exported game: all 7 external hosts (account/store.bistudio.com, deltadna, Treasure Data,
- * hyperurl.co, vk.com, facebook.com) are reached ONLY through these functions.
+ * The game is fully OFFLINE. All external URLs, telemetry endpoints, OAuth login requests, and
+ * social/promo redirect handlers have been stripped from {@code data.js}, and this policy acts
+ * as runtime defense-in-depth so no network request or external browser navigation can ever run.
  * AJAX "RequestFile" (bundled local files only, via Engine.assets) and its OnComplete/OnError triggers are kept:
  * with Request/Post removed, nothing can ever complete from a network source.
  */

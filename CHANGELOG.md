@@ -8,6 +8,16 @@ Versioning scheme:
 
 ---
 
+## [1.2.6] - 2026-12-08
+
+### Removed
+- **Complete External URL, Telemetry, OAuth & Social/Promo Link Scrub (`android/assets/data.js` & `OfflinePolicy.java`):**
+  - Removed all 35 external network and browser actions from `android/assets/data.js`, including Treasure Data telemetry POSTs & `X-TD-Write-Key` headers (`Game_events`, `Menu_Events`, `Everywere`), DeltaDNA telemetry POSTs (`Game_events`), Bohemia Account OAuth token/user requests & embedded OAuth `client_id`/`client_secret` credentials (`Login_events`), and Bohemia Store / Account external browser redirects (`Login_events`).
+  - Removed the 3 social/promo button click handlers (`v0=157` VK, `v0=158` Facebook, `v0=159` Arma Mobile Ops) from `Menu_Events`.
+  - Cleaned up the external host-name list in `OfflinePolicy.java` comments while keeping `OfflinePolicy` runtime guards intact as defense-in-depth and preserving all 72 local `AJAX.RequestFile` localization loads and all 4 `Browser.Close` app-exit actions.
+
+---
+
 ## [1.2.5] - 2026-12-07
 
 ### Added
