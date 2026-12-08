@@ -1315,8 +1315,8 @@ public final class Engine {
     };
     /** All non-building movement-blocking world obstacles that depth-sort dynamically in front of / behind the player. */
     private static final int[] DEPTH_OBSTACLE_TYPES = {
-        // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents, bushes
-        306, 305, 309, 860, 560, 887, 888, 435, 253, 862, 390, 691, 287, 694, 797, 861, 863,
+        // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents
+        306, 305, 309, 860, 560, 887, 888, 435, 253, 862, 390, 691, 694, 797, 861, 863,
         // Fences (park fence, horizontal fence, vertical fence)
         310, 248, 249,
         // Static cars, wrecked vehicles, crash sites, drivable vehicle bodies
@@ -1632,16 +1632,28 @@ public final class Engine {
                 double ah = Math.abs(ob.h);
                 if (ah <= 2.0) continue;
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
-                if (sweepOverlap && tid == 287) relocateBushClearOfTrees(ob);
                 double bot = ob.y + (1.0 - ob.hy) * ah;
-                double baseY = (tid == 287) ? (ob.y + 3.0) : (bot - Math.min(12.0, ah * 0.30));
+                double baseY = bot - Math.min(12.0, ah * 0.30);
                 GameData.Layer want = pb.y > baseY ? bg : fg;
                 if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
             }
         }
-        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees, bushes & obstacles on both layers
+        // Berry bushes (t287 — both fruiting & empty): keep on ground layer (items_on_ground) below the player so player always walks OVER them (never underneath) and harvesting works cleanly
+        GameData.Layer groundLy = null;
+        for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("items_on_ground")) { groundLy = layout.layers.get(k); break; }
+        List<GameData.Inst> bushes = data.types.get(287).live;
+        for (int k = 0, n = bushes.size(); k < n; k++) {
+            GameData.Inst b = bushes.get(k);
+            if (b.dead || b.y < -400) continue;
+            if (Math.abs(b.x - pb.x) > 520 || Math.abs(b.y - pb.y) > 360) continue;
+            if (sweepOverlap) relocateBushClearOfTrees(b);
+            if (groundLy != null && b.layer != null && b.layer != groundLy) {
+                b.layer.insts.remove(b); groundLy.insts.add(b); b.layer = groundLy;
+            }
+        }
+        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees & obstacles on both layers
         sortVisibleLayerObstacles(bg, pb.x, pb.y);
         sortVisibleLayerObstacles(fg, pb.x, pb.y);
     }
@@ -1675,9 +1687,8 @@ public final class Engine {
                 if (bushOverlapsAnyTree(cx, cy)) continue;
                 if (overlapsOutdoorBuilding(cx, cy, 16.0, 16.0, 12.0)) continue;
                 if (overlapsCarOrWreck(cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0, 8.0)) continue;
-                if (lib.isPointInSolid(cx, cy, 12.0, bush)) continue;
+                if (lib.isPointInSolid(cx, cy, 12.0)) continue;
                 bush.x = cx; bush.y = cy;
-                lib.markSolidGridDirty();
                 return;
             }
         }
@@ -1688,7 +1699,6 @@ public final class Engine {
         if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
         int tti = treeTypeIndex(ti);
         if (tti >= 0) return in.y + TREE_TRUNK_OFF[tti];
-        if (ti == 287) return in.y + 3.0;
         for (int k = 0; k < DEPTH_OBSTACLE_TYPES.length; k++) {
             if (DEPTH_OBSTACLE_TYPES[k] == ti) {
                 double ah = Math.abs(in.h);
@@ -1855,7 +1865,6 @@ public final class Engine {
             }
             if (tick) tickTypes.add(t); if (pin) pinTypes.add(t);
             for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_SOLID) { solidTypes.add(t); break; }
-            if (t.index == 287 && !solidTypes.contains(t)) solidTypes.add(t); // make berry bushes (empty & fruiting) solid physical obstacles
             for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); break; }
             boolean multi = false; for (List<GameData.Frame> fr : t.anims.values()) if (fr.size() > 1) multi = true;
             if (t.plugin == GameData.P_SPRITE && multi) animTypes.add(t);

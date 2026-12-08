@@ -1598,10 +1598,6 @@ public final class Lib {
             double bot = i.y + 48.0;
             return new double[]{i.x - 12, top, i.x - 3, top, i.x - 3, bot, i.x - 12, bot};
         }
-        // Berry bushes (t287 — both empty frame 0 and fruiting frame 1): tight ground-base collision box so player & zombies walk around them cleanly while t172 easily overlaps to harvest
-        if (i.type.index == 287) {
-            return new double[]{i.x - 10, i.y - 2, i.x + 10, i.y - 2, i.x + 10, i.y + 8, i.x - 10, i.y + 8};
-        }
         // Tighter real-body hitboxes for enemies (strips 30x30 transparent padding so bullets & melee contact match visible silhouettes)
         int ti = i.type.index;
         if (isHumanoidEnemyHitbox(ti)) {
@@ -1936,7 +1932,7 @@ public final class Lib {
                     for (int k = 0, n = bucket.size(); k < n; k++) {
                         SolidEntry ent = bucket.get(k);
                         GameData.Inst s = ent.in;
-                        if (s == self || s == target || s.dead || !s.collisionsEnabled || s.type.index == 287) continue;
+                        if (s == self || s == target || s.dead || !s.collisionsEnabled) continue;
                         if (smaxx < ent.minX || ent.maxX < sminx || smaxy < ent.minY || ent.maxY < sminy) continue;
                         Integer prev = solidSeen.put(s, stamp);
                         if (prev != null && prev == stamp) continue;
