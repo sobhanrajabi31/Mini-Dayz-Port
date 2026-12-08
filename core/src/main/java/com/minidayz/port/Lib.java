@@ -143,13 +143,15 @@ public final class Lib {
                     int obsMode = (int) p[0];
                     double range = p[1], halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
                     List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(x.type.index + "|" + c.behavior) : null;
+                    double[] fmem = e.isZombieEye(x.type.index) ? zedSteer.get(x.uid) : null;
+                    boolean flanking = fmem != null && e.time < fmem[1];
                     boolean seen = false;
                     for (int oi = 0, on = cand.size(); oi < on; oi++) {
                         GameData.Inst o = cand.get(oi);
                         if (o == x || o.dead || (e.layout != null && e.layout.name.equals("Map") && (o.y < -400 || x.y < -400))) continue;
                         double dx = o.x - x.x, dy = o.y - x.y;
                         if (dx * dx + dy * dy > range * range) continue;
-                        if (p[2] < 360.0) {
+                        if (p[2] < 360.0 && !flanking) {
                             double ang = Math.atan2(dy, dx);
                             double diff = Math.abs(Math.atan2(Math.sin(ang - x.angle), Math.cos(ang - x.angle)));
                             if (diff > halfCone) continue;
@@ -1158,7 +1160,8 @@ public final class Lib {
             }
             st[10] = cur.x; st[11] = cur.y; st[13] = 1;
             if (st[2] != 0) {
-                double want = Math.atan2(ty - in.y, tx - in.x);
+                double[] fmem = e.isZombieEye(in.type.index) ? zedSteer.get(in.uid) : null;
+                double want = (fmem != null && e.time < fmem[1]) ? fmem[0] : Math.atan2(ty - in.y, tx - in.x);
                 double diff = Math.atan2(Math.sin(want - in.angle), Math.cos(want - in.angle));
                 double maxStep = Math.toRadians(st[3]) * dt;
                 if (Math.abs(diff) <= maxStep) in.angle = want;
@@ -1279,10 +1282,12 @@ public final class Lib {
                         && probeFree(in, in.x + Math.cos(want) * p3, in.y + Math.sin(want) * p3)) {
                     zedSteer.remove(in.uid);
                     mem = null;
+                    in.angle = want; st[6] = want; st[9] = want;
                 }
             } else if (mem != null) {
                 zedSteer.remove(in.uid);
                 mem = null;
+                in.angle = want; st[6] = want; st[9] = want;
             }
             for (int s = 0; s < steps; s++) {
                 double ox = in.x, oy = in.y;
@@ -1291,6 +1296,7 @@ public final class Lib {
                 in.x = ox + dx; in.y = oy + dy;
                 if (!solidHit(in)) {
                     st[7] += Math.abs(sd);
+                    if (mem != null) { in.angle = moveAng; st[6] = moveAng; st[9] = moveAng; }
                     continue;
                 }
                 // Blocked! Probe both tangent sides around the fence/wall/building to decisively flank the nearest open end
@@ -1313,6 +1319,7 @@ public final class Lib {
                     st[7] += Math.abs(sd);
                     mem = new double[]{ flank, e.time + 1.25 };
                     zedSteer.put(in.uid, mem);
+                    in.angle = flank; st[6] = flank; st[9] = flank;
                 } else {
                     zedSteer.remove(in.uid);
                     mem = null;
