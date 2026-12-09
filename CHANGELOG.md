@@ -17,6 +17,10 @@ Versioning scheme:
   - Restores smooth, halo-free `Destination-Out` light cutouts carving through the `night` darkness overlay (`t231`) for flashlights, headlamps, campfires, flares, player ambient glow (`t252`), gunshot/explosion muzzle flashes (`t254`), military/radio light towers (`t657`), and UAZ/Volga headlights (`t822`), with automatic FBO activation whenever any destination-mask light is on-screen (including seamlessly after loading night saves).
 - **Ultra-Wide Viewport Night & NVG Coverage (`Engine.java`):** Added `syncNightOverlayBounds()` so active night darkness (`t231`) and Night Vision Goggles (`t701`) overlays always cover the full screen width/height on ultra-wide Android displays with `t231` locked at the bottom of layer `night`.
 
+### Fixed
+- **Zombie & NPC Night Vision in OR-Blocks (`Engine.java`):** Implemented Construct 2's `sol.else_instances` fallback for `System` conditions and empty-union actions inside OR-blocks (`runBlock`). Previously, when the player stood in the dark (`t915 IsOverlapping t929` returned `false` and emptied `t915.sol`), the sibling OR-branch `distance(zombie, t915) <= 175` read `(0, 0)` and always failed, leaving zombies completely blind to players walking right next to them at night. Zombies and NPCs now properly detect nearby players (`<= 175px`) in the dark as well as lit players (`t929`) from full LOS range.
+- **Zero-Delay Map/Notebook Pad Open & Close Audio (`Engine.java`, `Lib.java`, `AndroidAudio.java`):** Eliminated the ~200-300ms lag between tapping the Map Pad button (`t622`) and hearing `pad_open` by collapsing the two redundant `0.1s` open waits to a single-tick yield, triggering `pad_open` synchronously on `padReady` (open) and at `0ms` on `padClosing` (close) instead of inside delayed `Draw_pad`/`Clear_pad`, and preloading `pad_open`, `pad_page`, `geardrop1`, and `geardrop2` in `SoundPool` at startup.
+
 ---
 
 ## [1.2.7] - 2026-12-08
