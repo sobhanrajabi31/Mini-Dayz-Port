@@ -113,6 +113,9 @@ public final class GameData {
 
         /** Advances particles by dt seconds; returns true when a one-shot emitter has finished and should be destroyed. */
         public boolean tick(double ox, double oy, double oang, double dt, boolean skipEmit) {
+            return tick(ox, oy, oang, dt, skipEmit, false);
+        }
+        public boolean tick(double ox, double oy, double oang, double dt, boolean skipEmit, boolean keepPositiveSpeed) {
             if (sprayType == 0 && spraying && !skipEmit && rate > 0 && dt > 0) {
                 createCounter += dt * rate;
                 int n = (int) Math.floor(createCounter);
@@ -137,6 +140,7 @@ public final class GameData {
                 if (sz < 1.0) continue;
                 if (lifeAngleRandom != 0.0) ang += (Math.random() - 0.5) * lifeAngleRandom * dt;
                 if (lifeSpeedRandom != 0.0) sp += (Math.random() - 0.5) * lifeSpeedRandom * dt;
+                if (keepPositiveSpeed && sp < 14.0) sp = 14.0;
                 if (lifeOpacityRandom != 0.0) {
                     op += (Math.random() - 0.5) * lifeOpacityRandom * dt;
                     if (op < 0.0) op = 0.0; else if (op > 1.0) op = 1.0;

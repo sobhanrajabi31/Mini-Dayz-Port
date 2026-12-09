@@ -2466,7 +2466,9 @@ public final class Lib {
                 if (ps == null) continue;
                 // Skip emitting from off-screen layout template instances parked above y = -400
                 boolean skipEmit = (in.y < -400.0);
-                if (ps.tick(in.x, in.y, in.angle, dt, skipEmit)) {
+                // Rising smoke emitters (t816 car smoke, t798 flare smoke) always drift upward instead of reversing downward from lifeSpeedRandom
+                boolean keepUpward = (t.index == 816 || t.index == 798);
+                if (ps.tick(in.x, in.y, in.angle, dt, skipEmit, keepUpward)) {
                     e.destroy(in);
                 }
             }

@@ -319,7 +319,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
-        wasInCar = false; lastDrivenCarUid = -1;
+        wasInCar = false; lastDrivenCarUid = -1; testNearCarSpawned = false; testNearCarReadyTime = -1.0;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -1330,11 +1330,89 @@ public final class Engine {
         boolean show = stickTouch != -1;
         for (int t : new int[]{T_BASE, T_HANDLE, T_SHADOW}) for (GameData.Inst i : data.types.get(t).live) i.visible = show;
     }
-    private boolean wasInCar;
+    /** Temporary test helper for v1.2.7-test: spawns a full-fuel, full-HP UAZ right beside the player's coastal spawn (remove before official v1.2.7 release!). */
+    private static final boolean TEST_SPAWN_NEAR_CAR = true;
+    private boolean wasInCar, testNearCarSpawned;
+    private double testNearCarReadyTime = -1.0;
     private int lastDrivenCarUid = -1;
-    /** Keeps vehicle entry/exit clean (safe door-side exit unstuck, clears floating joystick on entry, clamps vehicle buttons inside screen bounds). */
+    /** Temporary test helper: spawns a ready-to-drive full-fuel/full-HP UAZ inland beside the player's coastal spawn (~115px away so player never spawns inside it). */
+    private void maybeSpawnTestNearCar() {
+        if (!TEST_SPAWN_NEAR_CAR || testNearCarSpawned || layout == null || !layout.name.equals("Map")) return;
+        // Note: Map_loading stays 1 after Menu->Map transition; level_loading == 0 is the real map-generation completion flag!
+        if (Values.num(globals.get("level_loading")) != 0) {
+            testNearCarReadyTime = -1.0;
+            return;
+        }
+        GameData.Inst pb = firstLive(184), pc = firstLive(172);
+        if (pb == null || pc == null || pb.y < 100 || pc.y < 100 || Math.hypot(pb.x - pc.x, pb.y - pc.y) > 120.0) {
+            testNearCarReadyTime = -1.0;
+            return;
+        }
+        // Wait 0.6s after level_loading == 0 & player coast placement so fade-in and world generation are 100% settled
+        if (testNearCarReadyTime < 0.0) { testNearCarReadyTime = time; return; }
+        if (time - testNearCarReadyTime < 0.6) return;
+        testNearCarSpawned = true;
+        // Prioritize east/inland and along-coast spots >= 115px from player so the car is on dry land beside the beach and player never spawns inside it
+        double sx = pb.x + 120.0, sy = pb.y;
+        boolean found = false;
+        double[] radii = { 115.0, 145.0, 180.0, 220.0 };
+        double[] prefDegs = { 0, 25, -25, 50, -50, 75, -75, 95, -95, 125, -125, 155, -155, 180 };
+        boolean nearWestCoast = pb.x < 950.0;
+        for (int ri = 0; ri < radii.length && !found; ri++) {
+            double r = radii[ri];
+            for (int di = 0; di < prefDegs.length; di++) {
+                double ang = Math.toRadians(prefDegs[di]);
+                double cx = pb.x + Math.cos(ang) * r, cy = pb.y + Math.sin(ang) * r;
+                if (nearWestCoast && cx < pb.x + 25.0) continue; // stay inland on dry beach/grass, never west into the ocean!
+                if (cx < 560 || cx > layout.w - 200 || cy < 200 || cy > layout.h - 200) continue;
+                if (!overlapsOutdoorBuilding(cx, cy, 48.0, 36.0, 20.0) && !lib.isPointInSolid(cx, cy, 38.0)) {
+                    sx = cx; sy = cy; found = true; break;
+                }
+            }
+        }
+        GameData.Inst uaz = create(data.types.get(806), "Buildings", sx, sy);
+        if (uaz == null) return;
+        uaz.angle = 0.0;
+        if (uaz.vars != null && uaz.vars.length >= 6) {
+            uaz.vars[0] = 1.0;   // UAZ
+            uaz.vars[1] = 800.0; // full HP
+            uaz.vars[2] = 800.0; // max HP
+            uaz.vars[3] = 150.0; // full Fuel
+            uaz.vars[4] = 150.0; // max Fuel
+            uaz.vars[5] = 0.0;   // not broken
+        }
+        // Pin container body (t805) to UAZ base (t806) with position-only Pin
+        if (uaz.partners != null) {
+            for (int k = 0; k < uaz.partners.size(); k++) {
+                GameData.Inst p = uaz.partners.get(k);
+                if (p != null && p.type.index == 805) {
+                    p.x = sx; p.y = sy; p.angle = 0.0;
+                    p.beh.put("Pin", new double[]{ uaz.uid, 1, 0, 0, 0 });
+                }
+            }
+        }
+        // Attach tire dirt (t807) on rear wheels & hood engine smoke (t816) just like Car_respawn_uaz
+        for (int ip = 1; ip <= 2; ip++) {
+            double wx = lib.imagePoint(uaz, (double) ip, true), wy = lib.imagePoint(uaz, (double) ip, false);
+            GameData.Inst dirt = create(data.types.get(807), "items_on_ground", wx, wy);
+            if (dirt != null) {
+                dirt.angle = Math.PI;
+                dirt.beh.put("Pin", new double[]{ uaz.uid, 0, wx - sx, wy - sy, Math.PI });
+                if (dirt.vars != null && dirt.vars.length > 0) dirt.vars[0] = (double) uaz.uid;
+            }
+        }
+        double smx = lib.imagePoint(uaz, "smoke", true), smy = lib.imagePoint(uaz, "smoke", false);
+        GameData.Inst smoke = create(data.types.get(816), "Buildings", smx, smy);
+        if (smoke != null) {
+            smoke.angle = Math.toRadians(270.0);
+            smoke.beh.put("Pin", new double[]{ uaz.uid, 1, smx - sx, smy - sy, 0 });
+            if (smoke.vars != null && smoke.vars.length > 0) smoke.vars[0] = (double) uaz.uid;
+        }
+    }
+    /** Keeps vehicle entry/exit clean (safe door-side exit unstuck, clears floating joystick on entry, spaces coupled pedals cleanly, and keeps fuel/HP bars & warning icons live). */
     private void syncVehicleState() {
         if (layout == null || !layout.name.equals("Map")) return;
+        maybeSpawnTestNearCar();
         GameData.Inst pc = firstLive(172), pb = firstLive(184);
         if (pc == null || pb == null) return;
         boolean inCar = pc.vars != null && pc.vars.length > 44 && Values.num(pc.vars[44]) != 0;
@@ -1345,7 +1423,39 @@ public final class Engine {
                 stickTouch = -1; // dismiss floating joystick immediately on entering a vehicle
             }
             if (carUid > 0) lastDrivenCarUid = carUid;
-            // Ensure stick_pos_X/Y have sane on-screen defaults so vehicle pedals (t802/t803) and wheel buttons (t800/t801) never spawn off-screen
+            GameData.Inst car = carUid > 0 ? byUid(carUid) : null;
+            // Continuously sync vehicle Fuel bar (t462), HP bar (t463), and warning icons (t25 disable, t26 no-fuel) every tick
+            if (car != null && !car.dead && car.vars != null && car.vars.length >= 6) {
+                double hp = Math.max(0.0, Values.num(car.vars[1]));
+                double maxHp = Math.max(1.0, Values.num(car.vars[2]));
+                double fuel = Math.max(0.0, Values.num(car.vars[3]));
+                double maxFuel = Math.max(1.0, Values.num(car.vars[4]));
+                boolean broken = Values.num(car.vars[5]) != 0 || hp < maxHp * 0.25;
+                double fuelH = Math.max(0.0, Math.min(70.0, (70.0 / maxFuel) * fuel));
+                double hpH = Math.max(0.0, Math.min(70.0, (70.0 / maxHp) * hp));
+                List<GameData.Inst> fBars = data.types.get(462).live;
+                for (int k = 0, n = fBars.size(); k < n; k++) {
+                    GameData.Inst b = fBars.get(k);
+                    if (!b.dead && b.layer != null && b.layer.name.equalsIgnoreCase("GUI_controls")) b.h = fuelH;
+                }
+                List<GameData.Inst> hBars = data.types.get(463).live;
+                for (int k = 0, n = hBars.size(); k < n; k++) {
+                    GameData.Inst b = hBars.get(k);
+                    if (!b.dead && b.layer != null && b.layer.name.equalsIgnoreCase("GUI_controls")) b.h = hpH;
+                }
+                boolean lowFuel = fuel <= 0.5 || fuelH < 15.0;
+                List<GameData.Inst> disIcons = data.types.get(25).live;
+                for (int k = 0, n = disIcons.size(); k < n; k++) {
+                    GameData.Inst ic = disIcons.get(k);
+                    if (!ic.dead && ic.layer != null && ic.layer.name.equalsIgnoreCase("GUI_controls")) ic.visible = broken;
+                }
+                List<GameData.Inst> nfIcons = data.types.get(26).live;
+                for (int k = 0, n = nfIcons.size(); k < n; k++) {
+                    GameData.Inst ic = nfIcons.get(k);
+                    if (!ic.dead && ic.layer != null && ic.layer.name.equalsIgnoreCase("GUI_controls")) ic.visible = lowFuel;
+                }
+            }
+            // Ensure stick_pos_X/Y have sane on-screen defaults and keep gas/reverse pedals (t802/t803) & wheel buttons (t800/t801) cleanly spaced without EVER overlapping
             GameData.Layer uiLy = null;
             for (int k = 0; k < layout.layers.size(); k++) {
                 if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { uiLy = layout.layers.get(k); break; }
@@ -1354,23 +1464,44 @@ public final class Engine {
                 double[] tl = screenToLayer(uiLy, 0, 0), br = screenToLayer(uiLy, viewW, viewH);
                 double sx = Values.num(globals.get("stick_pos_X")), sy = Values.num(globals.get("stick_pos_Y"));
                 double minX = tl[0] + 64.0, maxX = br[0] - 64.0;
-                double minY = tl[1] + 95.0, maxY = br[1] - 95.0;
-                if (sx < minX || sx > maxX) globals.put("stick_pos_X", tl[0] + Math.max(72.0, (br[0] - tl[0]) * 0.14));
-                if (sy < minY || sy > maxY) globals.put("stick_pos_Y", tl[1] + (br[1] - tl[1]) * 0.68);
-                // Keep live driving controls (t800..804) comfortably inside the visible viewport on every Android aspect ratio
-                int[] btnIds = { 800, 801, 802, 803, 804 };
-                for (int bi = 0; bi < btnIds.length; bi++) {
-                    List<GameData.Inst> bl = data.types.get(btnIds[bi]).live;
-                    for (int k = 0, n = bl.size(); k < n; k++) {
-                        GameData.Inst b = bl.get(k);
-                        if (b.dead || b.layer != uiLy) continue;
-                        double bw = Math.abs(b.w), bh = Math.abs(b.h);
-                        double left = b.x - b.hx * bw, top = b.y - b.hy * bh;
-                        if (left < tl[0] + 8.0) b.x += (tl[0] + 8.0) - left;
-                        else if (left + bw > br[0] - 8.0) b.x -= (left + bw) - (br[0] - 8.0);
-                        if (top < tl[1] + 8.0) b.y += (tl[1] + 8.0) - top;
-                        else if (top + bh > br[1] - 8.0) b.y -= (top + bh) - (br[1] - 8.0);
-                    }
+                double minY = tl[1] + 96.0, maxY = br[1] - 96.0;
+                if (sx < minX || sx > maxX) globals.put("stick_pos_X", tl[0] + Math.max(76.0, (br[0] - tl[0]) * 0.14));
+                if (sy < minY || sy > maxY) globals.put("stick_pos_Y", tl[1] + (br[1] - tl[1]) * 0.62);
+                // Space gas (t802) and reverse (t803) as a coupled vertical pair with a crisp 12px gap
+                GameData.Inst gas = null, rev = null;
+                for (GameData.Inst b : data.types.get(802).live) if (!b.dead && b.layer == uiLy) { gas = b; break; }
+                for (GameData.Inst b : data.types.get(803).live) if (!b.dead && b.layer == uiLy) { rev = b; break; }
+                if (gas != null && rev != null) {
+                    double gh = Math.abs(gas.h), rh = Math.abs(rev.h), gap = 12.0;
+                    double halfSpan = (gh + rh + gap) * 0.5;
+                    double pairX = Math.max(tl[0] + Math.abs(gas.w) * 0.5 + 12.0, Math.min(br[0] - Math.abs(gas.w) * 0.5 - 12.0, gas.x));
+                    double pairCy = (gas.y + rev.y) * 0.5;
+                    pairCy = Math.max(tl[1] + halfSpan + 10.0, Math.min(br[1] - halfSpan - 10.0, pairCy));
+                    gas.x = pairX; rev.x = pairX;
+                    gas.y = pairCy - halfSpan + gas.hy * gh;
+                    rev.y = pairCy + halfSpan - (1.0 - rev.hy) * rh;
+                }
+                // Keep steering buttons (t800 left, t801 right) cleanly separated side-by-side & exit button (t804) inside bounds
+                GameData.Inst wL = null, wR = null, exitB = null;
+                for (GameData.Inst b : data.types.get(800).live) if (!b.dead && b.layer == uiLy) { wL = b; break; }
+                for (GameData.Inst b : data.types.get(801).live) if (!b.dead && b.layer == uiLy) { wR = b; break; }
+                for (GameData.Inst b : data.types.get(804).live) if (!b.dead && b.layer == uiLy) { exitB = b; break; }
+                if (wL != null && wR != null) {
+                    double rW = Math.abs(wR.w), lW = Math.abs(wL.w), wGap = 14.0;
+                    double rRight = br[0] - 14.0;
+                    wR.x = rRight - (1.0 - wR.hx) * rW;
+                    double lRight = (rRight - rW) - wGap;
+                    wL.x = lRight - (1.0 - wL.hx) * lW;
+                    double wy = Math.max(tl[1] + Math.abs(wL.h) * 0.5 + 12.0, Math.min(br[1] - Math.abs(wL.h) * 0.5 - 12.0, wL.y));
+                    wL.y = wy; wR.y = wy;
+                }
+                if (exitB != null) {
+                    double ew = Math.abs(exitB.w), eh = Math.abs(exitB.h);
+                    double left = exitB.x - exitB.hx * ew, top = exitB.y - exitB.hy * eh;
+                    if (left < tl[0] + 8.0) exitB.x += (tl[0] + 8.0) - left;
+                    else if (left + ew > br[0] - 8.0) exitB.x -= (left + ew) - (br[0] - 8.0);
+                    if (top < tl[1] + 8.0) exitB.y += (tl[1] + 8.0) - top;
+                    else if (top + eh > br[1] - 8.0) exitB.y -= (top + eh) - (br[1] - 8.0);
                 }
             }
         } else if (wasInCar) {
@@ -1405,6 +1536,101 @@ public final class Engine {
                 syncPlayerRig();
             }
             lastDrivenCarUid = -1;
+        }
+    }
+    /** Runs right after lib.updatePins(): anchors car hood smoke (t816) above the car body & rear tire dirt (t807) behind the wheels,
+     *  and adds smooth sub-30-degree visual angle interpolation + engine/road suspension bounce to t805 (UAZ) and t813 (Volga). */
+    private void syncVehicleVisuals() {
+        if (layout == null || !layout.name.equals("Map")) return;
+        GameData.Layer smokeLy = null, dirtLy = null;
+        for (int k = 0; k < layout.layers.size(); k++) {
+            GameData.Layer l = layout.layers.get(k);
+            if (l.name.equalsIgnoreCase("Rain")) smokeLy = l;
+            else if (l.name.equalsIgnoreCase("items_on_ground")) dirtLy = l;
+        }
+        GameData.Inst pc = firstLive(172);
+        boolean inCar = pc != null && pc.vars != null && pc.vars.length > 44 && Values.num(pc.vars[44]) != 0;
+        int drivenUid = (inCar && pc.vars.length > 45) ? (int) Values.num(pc.vars[45]) : -1;
+
+        // 1. Fluid sub-frame visual tilt & lively engine/suspension motion for UAZ (t805->t806) and Volga (t813->t812)
+        int[] baseIds = { 806, 812 };
+        int[] bodyIds = { 805, 813 };
+        for (int vi = 0; vi < 2; vi++) {
+            List<GameData.Inst> cars = data.types.get(baseIds[vi]).live;
+            int bodyTid = bodyIds[vi];
+            for (int k = 0, n = cars.size(); k < n; k++) {
+                GameData.Inst car = cars.get(k);
+                if (car.dead || car.y < -400) continue;
+                GameData.Inst body = null;
+                if (car.partners != null) {
+                    for (int pi = 0; pi < car.partners.size(); pi++) {
+                        GameData.Inst p = car.partners.get(pi);
+                        if (p != null && !p.dead && p.type.index == bodyTid) { body = p; break; }
+                    }
+                }
+                if (body == null) continue;
+                double[] cst = car.beh.get("Vehicle");
+                double spd = (cst != null && cst.length > Lib.C_S) ? cst[Lib.C_S] : 0.0;
+                double maxSpd = (cst != null && cst.length > 0 && cst[0] > 1.0) ? cst[0] : 225.0;
+                double moveAng = (cst != null && cst.length > Lib.C_M) ? cst[Lib.C_M] : car.angle;
+                double absSpd = Math.abs(spd);
+                double spdFrac = Math.min(1.0, absSpd / maxSpd);
+                boolean fuelOk = car.vars != null && car.vars.length > 5 && Values.num(car.vars[3]) > 0 && Values.num(car.vars[5]) == 0;
+                boolean engineRunning = (car.uid == drivenUid) && fuelOk;
+
+                // Smooth residual tilt within each 30-degree sprite frame (makes turning feel continuous instead of rigid 30-degree snaps!)
+                double deg = ((Math.toDegrees(car.angle) % 360.0) + 360.0) % 360.0;
+                double snapped = Math.round(deg / 30.0) * 30.0;
+                double residualDeg = deg - snapped;
+                if (residualDeg > 180.0) residualDeg -= 360.0;
+                if (residualDeg < -180.0) residualDeg += 360.0;
+                // Add subtle steering drift lean when carving a turn at speed
+                double driftDiff = Math.atan2(Math.sin(car.angle - moveAng), Math.cos(car.angle - moveAng));
+                double leanDeg = Math.max(-3.0, Math.min(3.0, Math.toDegrees(driftDiff) * 0.14 * spdFrac));
+                double vibDeg = engineRunning ? Math.sin(time * (22.0 + spdFrac * 18.0)) * (0.35 + spdFrac * 1.1) : 0.0;
+                body.angle = Math.toRadians(residualDeg * 0.45 + leanDeg + vibDeg);
+
+                // Subtle idle engine rumble + lively road suspension bounce while moving
+                if (engineRunning || absSpd > 8.0) {
+                    double idleHum = engineRunning ? Math.sin(time * 36.0) * 0.40 : 0.0;
+                    double roadBounce = spdFrac > 0.03 ? (Math.sin(time * (14.0 + spdFrac * 12.0)) * 1.15 * spdFrac) : 0.0;
+                    body.y += idleHum + roadBounce;
+                }
+            }
+        }
+
+        // 2. Anchor damaged-car hood smoke (t816) directly to each car's live rotated "smoke" image point & render ABOVE the car roof
+        List<GameData.Inst> smokes = data.types.get(816).live;
+        for (int k = 0, n = smokes.size(); k < n; k++) {
+            GameData.Inst sm = smokes.get(k);
+            if (sm.dead || sm.y < -400 || sm.vars == null || sm.vars.length == 0) continue;
+            int ownerUid = (int) Values.num(sm.vars[0]);
+            GameData.Inst car = ownerUid > 0 ? byUid(ownerUid) : null;
+            if (car == null || car.dead) continue;
+            sm.x = lib.imagePoint(car, "smoke", true);
+            sm.y = lib.imagePoint(car, "smoke", false) - 8.0;
+            sm.angle = Math.toRadians(270.0); // always rise cleanly upward
+            if (smokeLy != null && sm.layer != smokeLy) {
+                if (sm.layer != null) sm.layer.insts.remove(sm);
+                smokeLy.insts.add(sm);
+                sm.layer = smokeLy;
+            }
+        }
+
+        // 3. Keep car tire dirt (t807) on ground layer & shooting directly backward opposite car heading
+        List<GameData.Inst> dirts = data.types.get(807).live;
+        for (int k = 0, n = dirts.size(); k < n; k++) {
+            GameData.Inst dtP = dirts.get(k);
+            if (dtP.dead || dtP.y < -400 || dtP.vars == null || dtP.vars.length == 0) continue;
+            int ownerUid = (int) Values.num(dtP.vars[0]);
+            GameData.Inst car = ownerUid > 0 ? byUid(ownerUid) : null;
+            if (car == null || car.dead) continue;
+            dtP.angle = car.angle + Math.PI;
+            if (dirtLy != null && dtP.layer != dirtLy) {
+                if (dtP.layer != null) dtP.layer.insts.remove(dtP);
+                dirtLy.insts.add(dtP);
+                dtP.layer = dirtLy;
+            }
         }
     }
     /** Ensures player skin, hands, and worn clothing never stay stuck on a looping run_* animation while the player is stationary. */
@@ -2304,7 +2530,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
-        wasInCar = false; lastDrivenCarUid = -1;
+        wasInCar = false; lastDrivenCarUid = -1; testNearCarSpawned = false; testNearCarReadyTime = -1.0;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
@@ -2397,7 +2623,8 @@ public final class Engine {
         syncInventoryFeel();
         syncPauseMenuFeel();
         updateStick();
-        lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, etc.) on the exact same frame they move
+        lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, car bodies t805/t813, etc.) on the exact same frame they move
+        syncVehicleVisuals();
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
         if (pendingSave != null) {                                              // System: Save / Load state run at the end of the tick, like the original runtime
             String slot = pendingSave; pendingSave = null; trace.add("SAVE " + slot + " tick " + tickCount + " layout " + layout.name + " level_loading=" + globals.get("level_loading") + " sav_checked=" + globals.get("sav_checked") + " t85=" + data.types.get(85).live.size() + " t736=" + data.types.get(736).live.size());
