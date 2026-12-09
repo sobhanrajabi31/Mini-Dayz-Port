@@ -61,7 +61,7 @@ public final class Lib {
     private final Map<String, List<GameData.Type>> losObstacles = new HashMap<String, List<GameData.Type>>();
     private final Map<String, List<GameData.Type>> turretTargets = new HashMap<String, List<GameData.Type>>();
     private final Map<Integer, double[]> zedSteer = new HashMap<Integer, double[]>();
-    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); markSolidGridDirty(); }
+    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); registeredCollisions.clear(); markSolidGridDirty(); }
     void saveBehLists(java.io.DataOutputStream o) throws java.io.IOException {
         o.writeInt(losObstacles.size());
         for (Map.Entry<String, List<GameData.Type>> en : losObstacles.entrySet()) {
@@ -114,9 +114,15 @@ public final class Lib {
     public static boolean actsWithoutInstance(String fn) { return false; }
     public boolean picksItself(String fn) { return false; }
 
-    // ---- collisions: oriented boxes (SAT); "on collision" = overlapping now but not on the previous tick
+    // ---- collisions: oriented boxes (SAT); "on collision" = overlapping now (or registered during behavior movement) but not on the previous tick
     private Set<Long> prevPairs = new HashSet<Long>(), curPairs = new HashSet<Long>();
-    void endTick() { Set<Long> t = prevPairs; prevPairs = curPairs; curPairs = t; curPairs.clear(); timerTick2(); }
+    private final Set<Long> registeredCollisions = new HashSet<Long>();
+    private void registerCollision(GameData.Inst a, GameData.Inst b) {
+        if (a == null || b == null || a == b) return;
+        registeredCollisions.add(((long) a.uid << 32) | (b.uid & 0xffffffffL));
+        registeredCollisions.add(((long) b.uid << 32) | (a.uid & 0xffffffffL));
+    }
+    void endTick() { Set<Long> t = prevPairs; prevPairs = curPairs; curPairs = t; curPairs.clear(); registeredCollisions.clear(); timerTick2(); }
 
     public boolean isPicker(String fn) {
         return fn.equals("Sprite.cnds.OnCollision") || fn.equals("Sprite.cnds.IsOverlapping") || fn.equals("Sprite.cnds.PickDistance") || fn.equals("LOS.cnds.HasLOSToObject");
@@ -169,8 +175,11 @@ public final class Lib {
                 GameData.Type ot = e.data.types.get(i(a[0])); boolean onlyNew = fn.endsWith("OnCollision"); List<GameData.Inst> others = new ArrayList<GameData.Inst>();
                 List<GameData.Inst> cand = e.picked(ot);
                 for (GameData.Inst x : pool) { if (x.dead) continue; boolean hit = false;
-                    for (GameData.Inst o : cand) { if (o == x || !overlaps(x, o)) continue;
-                        long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL); curPairs.add(key);
+                    for (GameData.Inst o : cand) { if (o == x) continue;
+                        long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL);
+                        boolean ov = overlaps(x, o) || (onlyNew && registeredCollisions.contains(key));
+                        if (!ov) continue;
+                        curPairs.add(key);
                         if (onlyNew && prevPairs.contains(key)) continue;
                         hit = true; if (!c.inverted && !others.contains(o)) others.add(o); }
                     if (hit != c.inverted) kept.add(x); }
@@ -327,7 +336,8 @@ public final class Lib {
                 { int k = vi(in, a[0]); return in != null && k < in.vars.length && Values.cmp(in.vars[k], i(a[1]), a[2]); }
             case "Sprite.cnds.CompareX": case "NinePatch.cnds.CompareX": return in != null && Values.cmp(in.x, i(a[0]), a[1]);
             case "Sprite.cnds.CompareY": case "NinePatch.cnds.CompareY": return in != null && Values.cmp(in.y, i(a[0]), a[1]);
-            case "Sprite.cnds.IsVisible": return in != null && in.visible;
+            case "Particles.cnds.IsSpraying": { GameData.ParticleSystem ps = particles(in); return ps != null && ps.spraying; }
+            case "Sprite.cnds.IsVisible": case "Particles.cnds.IsVisible": return in != null && in.visible;
             case "Sprite.cnds.CompareFrame": return in != null && Values.cmp((double) in.frame, i(a[0]), a[1]);
             case "Sprite.cnds.PickByUID": case "Tilemap.cnds.PickByUID": return in != null && in.uid == i(a[0]);
             case "Sprite.cnds.OnCreated": return trig;
@@ -610,6 +620,33 @@ public final class Lib {
                 default: e.note("act " + fn); return false;
             }
         }
+        if (plugin.equals("Particles")) {
+            GameData.ParticleSystem ps = particles(in);
+            if (ps != null) {
+                switch (name) {
+                    case "SetSpraying": ps.spraying = i(a[0]) != 0; return false;
+                    case "SetRate": ps.setRate(n(a[0]), in.x, in.y); return false;
+                    case "SetSprayCone": ps.sprayCone = Math.toRadians(n(a[0])); return false;
+                    case "SetInitSpeed": ps.initSpeed = n(a[0]); return false;
+                    case "SetInitSize": ps.initSize = n(a[0]); return false;
+                    case "SetInitOpacity": ps.initOpacity = Math.max(0.0, Math.min(1.0, n(a[0]) / 100.0)); return false;
+                    case "SetGrowRate": ps.growRate = n(a[0]); return false;
+                    case "SetXRandomiser": ps.xRandom = n(a[0]); return false;
+                    case "SetYRandomiser": ps.yRandom = n(a[0]); return false;
+                    case "SetSpeedRandomiser": ps.speedRandom = n(a[0]); return false;
+                    case "SetSizeRandomiser": ps.sizeRandom = n(a[0]); return false;
+                    case "SetGrowRateRandomiser": ps.growRandom = n(a[0]); return false;
+                    case "SetParticleAcc": ps.acc = n(a[0]); return false;
+                    case "SetGravity": ps.g = n(a[0]); return false;
+                    case "SetAngleRandomiser": ps.lifeAngleRandom = n(a[0]); return false;
+                    case "SetLifeSpeedRandomiser": ps.lifeSpeedRandom = n(a[0]); return false;
+                    case "SetOpacityRandomiser": ps.lifeOpacityRandom = n(a[0]); return false;
+                    case "SetTimeout": ps.timeout = Math.max(0.001, n(a[0])); return false;
+                    case "SetEffect": defer(fn); return false;
+                    default: break; // fall through for SetAngle, SetPos, Destroy, SetInstanceVar, etc.
+                }
+            }
+        }
         switch (name) {
             case "SetX": in.x = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
             case "SetY": in.y = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
@@ -888,6 +925,24 @@ public final class Lib {
             case "Text": return in.text == null ? "" : in.text;
             case "TextWidth": return TextLayout.estimate(in)[0];
             case "TextHeight": return TextLayout.estimate(in)[1];
+            case "ParticleCount": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : (double) ps.count; }
+            case "Rate": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.rate; }
+            case "SprayCone": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : Math.toDegrees(ps.sprayCone); }
+            case "InitSpeed": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.initSpeed; }
+            case "InitSize": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.initSize; }
+            case "InitOpacity": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.initOpacity * 100.0; }
+            case "InitGrowRate": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.growRate; }
+            case "XRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.xRandom; }
+            case "YRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.yRandom; }
+            case "InitSpeedRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.speedRandom; }
+            case "InitSizeRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.sizeRandom; }
+            case "InitGrowRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.growRandom; }
+            case "ParticleAcceleration": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.acc; }
+            case "Gravity": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.g; }
+            case "ParticleAngleRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.lifeAngleRandom; }
+            case "ParticleSpeedRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.lifeSpeedRandom; }
+            case "ParticleOpacityRandom": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.lifeOpacityRandom; }
+            case "Timeout": { GameData.ParticleSystem ps = particles(in); return ps == null ? 0.0 : ps.timeout; }
             default: e.note("objexp " + fn); return null;
         }
     }
@@ -1520,7 +1575,46 @@ public final class Lib {
     }
     private static double clampAngle(double a) { a = a % (Math.PI * 2); return a < 0 ? a + Math.PI * 2 : a; }
     private static double angleDiff(double a, double b) { double d = Math.abs(clampAngle(a) - clampAngle(b)); return d > Math.PI ? Math.PI * 2 - d : d; }
-    private static boolean angleClockwise(double a, double b) { return Math.sin(clampAngle(b) - clampAngle(a)) < 0 ? false : true; }
+    /** Exact Construct 2 cr.angleClockwise(a1, a2): true when rotating from a2 toward a1 is clockwise (increasing angle). */
+    private static boolean angleClockwise(double a1, double a2) { return Math.cos(a1) * Math.sin(a2) - Math.sin(a1) * Math.cos(a2) <= 0.0; }
+    /** Returns the smashable fence/dumpster/bench/barricade owner sprite if solid s is its t336 collider; otherwise null. */
+    private GameData.Inst smashableOwner(GameData.Inst s) {
+        if (s == null || s.type.index != 336 || s.vars == null || s.vars.length == 0) return null;
+        int ouid = (int) Values.num(s.vars[0]);
+        if (ouid <= 0) return null;
+        GameData.Inst owner = e.byUid(ouid);
+        if (owner == null || owner.dead) return null;
+        int oti = owner.type.index;
+        return (oti == 310 || oti == 305 || oti == 306 || oti == 560) ? owner : null;
+    }
+    /** Probes 16 directions around (in.x, in.y) to estimate the outward solid surface normal for smooth wall deflection. */
+    private double[] estimateSolidNormal(GameData.Inst in, double fallbackNx, double fallbackNy) {
+        double ox = in.x, oy = in.y, nx = 0.0, ny = 0.0;
+        for (int k = 0; k < 16; k++) {
+            double ang = k * (Math.PI * 2.0 / 16.0);
+            double cx = Math.cos(ang), cy = Math.sin(ang);
+            in.x = ox + cx * 6.0; in.y = oy + cy * 6.0;
+            if (!solidHit(in)) { nx += cx; ny += cy; }
+            in.x = ox + cx * 14.0; in.y = oy + cy * 14.0;
+            if (!solidHit(in)) { nx += cx * 0.6; ny += cy * 0.6; }
+        }
+        in.x = ox; in.y = oy;
+        double len = Math.hypot(nx, ny);
+        if (len > 1e-4) return new double[]{ nx / len, ny / len };
+        double fl = Math.hypot(fallbackNx, fallbackNy);
+        return fl > 1e-4 ? new double[]{ fallbackNx / fl, fallbackNy / fl } : new double[]{ 0.0, -1.0 };
+    }
+    /** Pushes an overlapping instance out of solids along unit direction (dx, dy) up to maxDist pixels. */
+    private boolean pushOutSolidDir(GameData.Inst in, double dx, double dy, int maxDist) {
+        if (e.solidTypes.isEmpty() || !solidHit(in)) return true;
+        double ox = in.x, oy = in.y;
+        for (int dist = 1; dist <= maxDist; dist++) {
+            in.x = ox + dx * dist; in.y = oy + dy * dist;
+            if (!solidHit(in)) return true;
+        }
+        in.x = ox; in.y = oy;
+        return false;
+    }
     private void carTick(GameData.Inst in, String name, double dt) {
         double[] c = car(in, name); if (c == null) return;
         boolean left = c[C_L] != 0, right = c[C_R] != 0, up = c[C_U] != 0, down = c[C_D] != 0;
@@ -1528,6 +1622,16 @@ public final class Lib {
         if (c[8] == 0) return;                                                                 // disabled
         boolean setAngle = c[6] == 1;
         if (setAngle && in.angle != c[C_LASTA]) { c[C_A] = in.angle; c[C_M] = in.angle; c[C_LASTA] = in.angle; }
+        boolean hasSolids = !e.solidTypes.isEmpty();
+        if (hasSolids) {
+            GameData.Inst initHit = solidHitInst(in);
+            if (initHit != null) {
+                registerCollision(in, initHit);
+                GameData.Inst sm = smashableOwner(initHit);
+                if (sm != null) registerCollision(in, sm);
+                if (!pushOutSolidNearest(in, 48)) return;
+            }
+        }
         if (c[C_IGN] != 0) left = right = up = down = false;
         double maxs = c[0], acc = c[1], dec = c[2], steer = c[3], drift = c[4], fric = c[5];
         if (up && !down) { c[C_S] += acc * dt; if (c[C_S] > maxs) c[C_S] = maxs; }
@@ -1537,22 +1641,70 @@ public final class Lib {
             else if (c[C_S] < 0) { c[C_S] += dec * dt * 0.1; if (c[C_S] > 0) c[C_S] = 0; }
         }
         if (c[C_S] < 0) { boolean t = left; left = right; right = t; }
-        if (left && !right) c[C_A] = clampAngle(c[C_A] - steer * dt * (Math.abs(c[C_S]) / maxs));
-        if (right && !left) c[C_A] = clampAngle(c[C_A] + steer * dt * (Math.abs(c[C_S]) / maxs));
+        double steerScale = maxs > 1e-4 ? Math.min(1.0, Math.abs(c[C_S]) / maxs) : 0.0;
+        if (left && !right) c[C_A] = clampAngle(c[C_A] - steer * dt * steerScale);
+        if (right && !left) c[C_A] = clampAngle(c[C_A] + steer * dt * steerScale);
         double recover = drift * dt, diff = angleDiff(c[C_A], c[C_M]);
         if (diff > Math.toRadians(90)) recover += diff - Math.toRadians(90);
         if (diff <= recover) c[C_M] = clampAngle(c[C_A]);
         else if (angleClockwise(c[C_A], c[C_M])) c[C_M] = clampAngle(c[C_M] + recover);
         else c[C_M] = clampAngle(c[C_M] - recover);
-        if (!e.solidTypes.isEmpty() && solidHit(in)) pushOutSolidNearest(in, 20);
-        double lx = in.x, ly = in.y;
-        if (c[C_S] != 0 && dt != 0) {
-            in.x += Math.cos(c[C_M]) * c[C_S] * dt; in.y += Math.sin(c[C_M]) * c[C_S] * dt;
-            if (setAngle) { in.angle = c[C_A]; c[C_LASTA] = c[C_A]; }
-            if (!e.solidTypes.isEmpty() && solidHit(in)) {                                     // hit a solid: bounce back (the original bounces along the wall normal)
-                in.x = lx; in.y = ly; c[C_S] = Math.abs(c[C_S]); c[C_M] = clampAngle(c[C_M] + Math.PI); c[C_S] *= (1 - fric);
+
+        // Apply rotation safely first: if rotating clips a nearby wall, nudge gently or hold previous angle so car never wedges
+        double oldAngle = in.angle;
+        if (setAngle && in.angle != c[C_A]) {
+            double rx = in.x, ry = in.y;
+            in.angle = c[C_A];
+            if (hasSolids && solidHit(in)) {
+                if (!pushOutSolidNearest(in, 10)) {
+                    in.x = rx; in.y = ry; in.angle = oldAngle; c[C_A] = oldAngle;
+                }
             }
-        } else if (setAngle && in.angle != c[C_A]) { in.angle = c[C_A]; c[C_LASTA] = c[C_A]; }
+            c[C_LASTA] = in.angle;
+        }
+        if (c[C_S] != 0 && dt != 0) {
+            double mvx = Math.cos(c[C_M]) * c[C_S], mvy = Math.sin(c[C_M]) * c[C_S];
+            double totalDx = mvx * dt, totalDy = mvy * dt;
+            int steps = Math.max(1, Math.min(12, (int) Math.ceil(Math.hypot(totalDx, totalDy) / 4.0)));
+            double sdx = totalDx / steps, sdy = totalDy / steps;
+            for (int stp = 0; stp < steps; stp++) {
+                double px = in.x, py = in.y;
+                in.x += sdx; in.y += sdy;
+                if (!hasSolids) continue;
+                GameData.Inst hit = solidHitInst(in);
+                if (hit == null) continue;
+                registerCollision(in, hit);
+                GameData.Inst sm = smashableOwner(hit);
+                if (sm != null) {
+                    registerCollision(in, sm);
+                    if (Math.abs(c[C_S]) > 50.0) {
+                        // Smash cleanly through park fences / benches / dumpsters / barricades with mild slowdown
+                        c[C_S] *= 0.78;
+                        break;
+                    }
+                }
+                // True wall-normal bounce (works identically for forward AND reverse impacts without trapping)
+                double[] nrm = estimateSolidNormal(in, -sdx, -sdy);
+                double nx = nrm[0], ny = nrm[1];
+                in.x = px; in.y = py;
+                double dot = mvx * nx + mvy * ny;
+                double rvx = dot < 0.0 ? (mvx - 2.0 * dot * nx) : nx;
+                double rvy = dot < 0.0 ? (mvy - 2.0 * dot * ny) : ny;
+                if (rvx * nx + rvy * ny <= 0.0) { rvx = nx; rvy = ny; }
+                double bounceAng = clampAngle(Math.atan2(rvy, rvx));
+                double nextSpd = Math.abs(c[C_S]) * (1.0 - fric);
+                c[C_M] = bounceAng;
+                c[C_S] = nextSpd < 4.0 ? 0.0 : nextSpd;
+                if (c[C_S] > 0.0) {
+                    in.x += Math.cos(bounceAng) * Math.min(c[C_S] * dt, 6.0);
+                    in.y += Math.sin(bounceAng) * Math.min(c[C_S] * dt, 6.0);
+                }
+                if (solidHit(in)) {
+                    if (!pushOutSolidDir(in, nx, ny, 24)) pushOutSolidNearest(in, 48);
+                }
+                break;
+            }
+        }
     }
     private double[] eightDir(GameData.Inst in, String name) {
         if (in == null || name == null) return null;
@@ -1742,6 +1894,7 @@ public final class Lib {
         }
         return true;
     }
+    private static boolean isDynamicSolidType(GameData.Type t) { return t != null && (t.index == 806 || t.index == 812); }
     private void ensureSolidGrid() {
         if (!solidGridDirty) return;
         solidGridDirty = false;
@@ -1749,6 +1902,7 @@ public final class Lib {
         solidTilemaps.clear();
         for (int ti = 0, tn = e.solidTypes.size(); ti < tn; ti++) {
             GameData.Type t = e.solidTypes.get(ti);
+            if (isDynamicSolidType(t)) continue; // drivable vehicles (UAZ t806, Volga t812) are checked live at their real-time rotated position
             for (int k = 0, n = t.live.size(); k < n; k++) {
                 GameData.Inst s = t.live.get(k);
                 if (s.dead || !s.collisionsEnabled) continue;
@@ -1778,8 +1932,10 @@ public final class Lib {
         }
     }
     /** True when the instance overlaps an enabled Solid object (other than itself), accelerated by spatial hash grid. */
-    boolean solidHit(GameData.Inst in) {
-        if (!in.collisionsEnabled) return false;
+    boolean solidHit(GameData.Inst in) { return solidHitInst(in) != null; }
+    /** Returns the first enabled Solid instance overlapping {@code in} (or null when clear), including live dynamic vehicles. */
+    GameData.Inst solidHitInst(GameData.Inst in) {
+        if (!in.collisionsEnabled) return null;
         ensureSolidGrid();
         double[] mine = worldPoly(in);
         double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
@@ -1803,16 +1959,30 @@ public final class Lib {
                     Integer prev = solidSeen.put(s, stamp);
                     if (prev != null && prev == stamp) continue;
                     if (!isSolidEnabled(s)) continue;
-                    if (polyOverlap(mine, ent.poly)) return true;
+                    if (polyOverlap(mine, ent.poly)) return s;
                 }
+            }
+        }
+        // Check live drivable vehicles (t806 UAZ, t812 Volga) directly at their current rotated transform (zero ghost solids, zero grid rebuilds)
+        for (int vi = 0; vi < 2; vi++) {
+            int vid = vi == 0 ? 806 : 812;
+            if (e.data.types.size() <= vid) continue;
+            List<GameData.Inst> vlist = e.data.types.get(vid).live;
+            for (int k = 0, n = vlist.size(); k < n; k++) {
+                GameData.Inst s = vlist.get(k);
+                if (s == in || s.dead || !s.collisionsEnabled || s.y < -400) continue;
+                double r = Math.hypot(s.w, s.h) * 0.75;
+                if (maxx <= s.x - r || s.x + r <= minx || maxy <= s.y - r || s.y + r <= miny) continue;
+                if (!isSolidEnabled(s)) continue;
+                if (polyOverlap(mine, worldPoly(s))) return s;
             }
         }
         for (int k = 0, n = solidTilemaps.size(); k < n; k++) {
             GameData.Inst tm = solidTilemaps.get(k);
             if (tm.dead || tm == in || !tm.collisionsEnabled) continue;
-            if (tilemapHit(in, tm, mine)) return true;
+            if (tilemapHit(in, tm, mine)) return tm;
         }
-        return false;
+        return null;
     }
     /** Fast spatial-grid check: true if the square [x-r..x+r] x [y-r..y+r] overlaps any enabled solid sprite or solid tile (excluding ignore). */
     boolean isPointInSolid(double x, double y, double r) { return isPointInSolid(x, y, r, null); }
@@ -1837,6 +2007,19 @@ public final class Lib {
                     if (!isSolidEnabled(s)) continue;
                     if (polyOverlap(box, ent.poly)) return true;
                 }
+            }
+        }
+        for (int vi = 0; vi < 2; vi++) {
+            int vid = vi == 0 ? 806 : 812;
+            if (e.data.types.size() <= vid) continue;
+            List<GameData.Inst> vlist = e.data.types.get(vid).live;
+            for (int k = 0, n = vlist.size(); k < n; k++) {
+                GameData.Inst s = vlist.get(k);
+                if (s == ignore || s.dead || !s.collisionsEnabled || s.y < -400) continue;
+                double vr = Math.hypot(s.w, s.h) * 0.75;
+                if (maxx <= s.x - vr || s.x + vr <= minx || maxy <= s.y - vr || s.y + vr <= miny) continue;
+                if (!isSolidEnabled(s)) continue;
+                if (polyOverlap(box, worldPoly(s))) return true;
             }
         }
         for (int k = 0, n = solidTilemaps.size(); k < n; k++) {
@@ -2267,7 +2450,33 @@ public final class Lib {
         }
     }
 
+    private GameData.ParticleSystem particles(GameData.Inst in) {
+        if (in == null || in.type.plugin != GameData.P_PARTICLES) return null;
+        if (in.partSys == null) in.partSys = new GameData.ParticleSystem(in.partInitProps, in.x, in.y);
+        return in.partSys;
+    }
+    private void tickParticles(double dt) {
+        if (dt <= 0) return;
+        for (int ti = 0, tn = e.particleTypes.size(); ti < tn; ti++) {
+            GameData.Type t = e.particleTypes.get(ti);
+            for (int k = t.live.size() - 1; k >= 0; k--) {
+                GameData.Inst in = t.live.get(k);
+                if (in.dead) continue;
+                GameData.ParticleSystem ps = particles(in);
+                if (ps == null) continue;
+                // Skip emitting from off-screen layout template instances parked above y = -400
+                boolean skipEmit = (in.y < -400.0);
+                // Rising smoke emitters (t816 car smoke, t798 flare smoke) always drift upward instead of reversing downward from lifeSpeedRandom
+                boolean keepUpward = (t.index == 816 || t.index == 798);
+                if (ps.tick(in.x, in.y, in.angle, dt, skipEmit, keepUpward)) {
+                    e.destroy(in);
+                }
+            }
+        }
+    }
+
     private void initBehaviors(GameData.Inst i) {
+        if (i.type.plugin == GameData.P_PARTICLES) particles(i);
         for (int b = 0; b < i.type.bk.length; b++) {
             int kind = i.type.bk[b];
             String bn = i.type.behaviors.get(b);
@@ -2414,6 +2623,7 @@ public final class Lib {
                 }
             }
         }
+        tickParticles(dt);
     }
     /** Pinned objects follow the object they were pinned to (runs after all movement, twice for pin chains). */
     /** Refreshes stored Pin relative offsets for all instances currently pinned to target (after programmatic UI alignment). */

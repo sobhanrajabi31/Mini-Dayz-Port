@@ -8,6 +8,20 @@ Versioning scheme:
 
 ---
 
+## [1.2.7] - 2026-12-08
+
+### Added
+- **Full Construct 2 Particle System (`GameData.java`, `Lib.java`, `LayoutRenderer.java`, `Engine.java`):** Implemented the complete `cr.plugins_.Particles` emitter engine (`ParticleSystem` with zero-GC compact primitive arrays, continuous & one-shot spray modes, cone/speed/size/grow/gravity/acceleration/randomizer physics, fade/timeout/stopped destroy modes, bounding-box culling, and all `Particles` conditions, actions, and expressions). Restores all particle emitters in-game: grenade explosion sparks (`t262`), gunshot muzzle dust (`t519`), airdrop flare smoke (`t798`), car tire dirt trails (`t807`), damaged vehicle engine smoke (`t816`), and flying/ground Molotov flames (`t901`/`t903`).
+
+### Fixed
+- **Inverted Car Drift-Recovery Steering (`Lib.java`):** Fixed `angleClockwise(a1, a2)` in `carTick()` from an inverted sign (`sin(b - a) >= 0`) to exact Construct 2 `cos(a1) * sin(a2) - sin(a1) * cos(a2) <= 0`. Previously, steering left or right caused drift recovery to kick the car's movement vector away from the steering direction instead of aligning with it, causing erratic 90° sideways skids on every turn.
+- **Car Wall-Normal Bounce, Reverse Impact Trap & Rotation Wedging (`Lib.java`):** Upgraded `carTick()` with sub-stepped movement (`<= 4px`), safe pre-move rotation checks (preventing rotated corners from wedging into walls), 16-direction surface normal estimation (`estimateSolidNormal`), and true outward velocity reflection across the wall normal for both forward and reverse collisions (fixing the reverse-into-wall trap where negative speed kept driving into walls).
+- **Vehicle Obstacle Smashing & Crash Collision Events (`Lib.java`):** Added Construct 2-style `registerCollision()` tracking during `carTick()` checked by `Sprite.cnds.OnCollision`, restoring car smashing through park fences (`t310`), dumpsters (`t305`), benches (`t306`), and barricades (`t560`) with splinters & mild slowdown instead of bouncing off them, as well as high-speed crash sounds and HP damage against walls/trees.
+- **Dynamic Vehicle Solid Hitboxes (`Lib.java`):** Excluded drivable vehicles (`t806` UAZ, `t812` Volga) from the static solid hash grid and evaluated their real-time rotated polygons live in `solidHitInst()` and `isPointInSolid()`, eliminating invisible ghost-car blockers left behind at car spawn spots with zero solid-grid rebuild lag while driving.
+- **Safe Car Entry/Exit, Coupled Driving Pedals, Live HUD Bars, Upward Hood Smoke & Fluid Car Visuals (`Engine.java`, `GameData.java`, `Lib.java`):** Added `syncVehicleState()` and `syncVehicleVisuals()` to dismiss the floating joystick on entering a car, space gas (`t802`) and reverse (`t803`) pedals as a coupled vertical pair (`12px` gap) and steering buttons (`t800`/`t801`) cleanly inside screen margins, continuously sync Fuel (`t462`), HP (`t463`), and warning icons (`t25`/`t26`) every tick, anchor damaged-engine smoke (`t816`) to the live rotated `"smoke"` hood point above the car roof with upward-only velocity, add smooth sub-30° visual body tilt, steering lean, idle engine rumble, and speed-scaled road suspension bounce to UAZ (`t805`) and Volga (`t813`), push exiting players cleanly outside the car door onto solid-free ground, and exclude drivable cars from periodic runtime tree-overlap sweeps.
+
+---
+
 ## [1.2.6] - 2026-12-08
 
 ### Changed
