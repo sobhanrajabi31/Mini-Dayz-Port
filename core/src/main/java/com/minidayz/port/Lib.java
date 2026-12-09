@@ -235,7 +235,15 @@ public final class Lib {
             case "system.cnds.OnLayoutStart": case "system.cnds.OnLoadFinished": case "system.cnds.EveryTick": case "system.cnds.OnSaveComplete": case "system.cnds.OnSaveFailed": case "system.cnds.OnLoadComplete": case "system.cnds.OnLoadFailed": return true;
             case "system.cnds.Else": return !e.elseRan;
             case "system.cnds.Compare": return Values.cmp(a[0], i(a[1]), a[2]);
-            case "system.cnds.CompareVar": return Values.cmp(e.lookupVar(s(a[0])), i(a[1]), a[2]);
+            case "system.cnds.CompareVar": {
+                String varName = s(a[0]);
+                Object curVal = e.lookupVar(varName);
+                // When night darkness (t231 opacity) is below 50% (early dusk / dawn), enemy AI sees with full daytime vision
+                if ("Day_mode".equals(varName) && Values.num(curVal) == 0.0 && isAiVisionDayModeCond(c.sid) && !e.isDarkEnoughForStealth()) {
+                    curVal = 1.0;
+                }
+                return Values.cmp(curVal, i(a[1]), a[2]);
+            }
             case "system.cnds.CompareBetween": return n(a[0]) >= n(a[1]) && n(a[0]) <= n(a[2]);
             case "system.cnds.PickAll": {
                 GameData.Type pt = e.data.types.get(i(a[0]));
@@ -362,6 +370,24 @@ public final class Lib {
             case "Sin.cnds.CompareWave": { double[] st = sinState(in, c.behavior); return st != null && (int) st[2] == i(a[0]); }
             default: e.note("cnd " + fn); return false;
         }
+    }
+
+    /** Condition SIDs of enemy (zombie & bandit/NPC) Day_mode detection branches in Game_events 270 (excludes muzzle flashes & flare lighting). */
+    private static boolean isAiVisionDayModeCond(long sid) {
+        return sid == 5457952633185995L || sid == 3608828782645232L
+            || sid == 9829635557654864L || sid == 8245876738616621L
+            || sid == 609359769525518L  || sid == 710076542660786L
+            || sid == 101951273764665L  || sid == 208454617987446L
+            || sid == 723198782787352L  || sid == 456307982937882L
+            || sid == 448683424215779L  || sid == 726961623272221L
+            || sid == 298387525679328L  || sid == 483425769411872L
+            || sid == 707422820435814L  || sid == 260321140475520L
+            || sid == 401112048223504L  || sid == 640397084809576L
+            || sid == 978795335275950L  || sid == 459754690521214L
+            || sid == 528657599597201L  || sid == 628983688570585L
+            || sid == 347015932063481L  || sid == 637624751055657L
+            || sid == 283522792414484L  || sid == 565823890367407L
+            || sid == 1165087749727576L || sid == 2734190606479071L;
     }
 
     // =================================================================== actions

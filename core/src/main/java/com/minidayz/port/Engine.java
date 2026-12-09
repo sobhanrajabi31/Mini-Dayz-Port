@@ -1468,6 +1468,20 @@ public final class Engine {
             lastDrivenCarUid = -1;
         }
     }
+    /** Returns true when the night darkness overlay (t231) is actively darkened to >= 50% opacity (or inside an underground bunker). */
+    public boolean isDarkEnoughForStealth() {
+        if (Values.num(globals.get("inBunker")) != 0.0) return true;
+        if (data.types.size() <= 231) return true;
+        List<GameData.Inst> nights = data.types.get(231).live;
+        for (int k = 0, n = nights.size(); k < n; k++) {
+            GameData.Inst o = nights.get(k);
+            if (!o.dead && o.visible && o.w > 10.0) {
+                return o.opacity >= 0.50;
+            }
+        }
+        return false;
+    }
+
     /** Ensures active night darkness overlay (t231) and NVG tint overlay (t701) cover ultra-wide Android viewports
      *  completely and keeps t231 at the bottom of layer 'night' so Destination-Out lights (t252/t254/t657/t822) always carve it cleanly. */
     private void syncNightOverlayBounds() {
