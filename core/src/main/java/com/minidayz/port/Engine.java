@@ -319,7 +319,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
-        wasInCar = false; lastDrivenCarUid = -1; testNearCarSpawned = false; testNearCarReadyTime = -1.0;
+        wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
@@ -1330,89 +1330,11 @@ public final class Engine {
         boolean show = stickTouch != -1;
         for (int t : new int[]{T_BASE, T_HANDLE, T_SHADOW}) for (GameData.Inst i : data.types.get(t).live) i.visible = show;
     }
-    /** Temporary test helper for v1.2.7-test: spawns a full-fuel, full-HP UAZ right beside the player's coastal spawn (remove before official v1.2.7 release!). */
-    private static final boolean TEST_SPAWN_NEAR_CAR = true;
-    private boolean wasInCar, testNearCarSpawned;
-    private double testNearCarReadyTime = -1.0;
+    private boolean wasInCar;
     private int lastDrivenCarUid = -1;
-    /** Temporary test helper: spawns a ready-to-drive full-fuel/full-HP UAZ inland beside the player's coastal spawn (~115px away so player never spawns inside it). */
-    private void maybeSpawnTestNearCar() {
-        if (!TEST_SPAWN_NEAR_CAR || testNearCarSpawned || layout == null || !layout.name.equals("Map")) return;
-        // Note: Map_loading stays 1 after Menu->Map transition; level_loading == 0 is the real map-generation completion flag!
-        if (Values.num(globals.get("level_loading")) != 0) {
-            testNearCarReadyTime = -1.0;
-            return;
-        }
-        GameData.Inst pb = firstLive(184), pc = firstLive(172);
-        if (pb == null || pc == null || pb.y < 100 || pc.y < 100 || Math.hypot(pb.x - pc.x, pb.y - pc.y) > 120.0) {
-            testNearCarReadyTime = -1.0;
-            return;
-        }
-        // Wait 0.6s after level_loading == 0 & player coast placement so fade-in and world generation are 100% settled
-        if (testNearCarReadyTime < 0.0) { testNearCarReadyTime = time; return; }
-        if (time - testNearCarReadyTime < 0.6) return;
-        testNearCarSpawned = true;
-        // Prioritize east/inland and along-coast spots >= 115px from player so the car is on dry land beside the beach and player never spawns inside it
-        double sx = pb.x + 120.0, sy = pb.y;
-        boolean found = false;
-        double[] radii = { 115.0, 145.0, 180.0, 220.0 };
-        double[] prefDegs = { 0, 25, -25, 50, -50, 75, -75, 95, -95, 125, -125, 155, -155, 180 };
-        boolean nearWestCoast = pb.x < 950.0;
-        for (int ri = 0; ri < radii.length && !found; ri++) {
-            double r = radii[ri];
-            for (int di = 0; di < prefDegs.length; di++) {
-                double ang = Math.toRadians(prefDegs[di]);
-                double cx = pb.x + Math.cos(ang) * r, cy = pb.y + Math.sin(ang) * r;
-                if (nearWestCoast && cx < pb.x + 25.0) continue; // stay inland on dry beach/grass, never west into the ocean!
-                if (cx < 560 || cx > layout.w - 200 || cy < 200 || cy > layout.h - 200) continue;
-                if (!overlapsOutdoorBuilding(cx, cy, 48.0, 36.0, 20.0) && !lib.isPointInSolid(cx, cy, 38.0)) {
-                    sx = cx; sy = cy; found = true; break;
-                }
-            }
-        }
-        GameData.Inst uaz = create(data.types.get(806), "Buildings", sx, sy);
-        if (uaz == null) return;
-        uaz.angle = 0.0;
-        if (uaz.vars != null && uaz.vars.length >= 6) {
-            uaz.vars[0] = 1.0;   // UAZ
-            uaz.vars[1] = 800.0; // full HP
-            uaz.vars[2] = 800.0; // max HP
-            uaz.vars[3] = 150.0; // full Fuel
-            uaz.vars[4] = 150.0; // max Fuel
-            uaz.vars[5] = 0.0;   // not broken
-        }
-        // Pin container body (t805) to UAZ base (t806) with position-only Pin
-        if (uaz.partners != null) {
-            for (int k = 0; k < uaz.partners.size(); k++) {
-                GameData.Inst p = uaz.partners.get(k);
-                if (p != null && p.type.index == 805) {
-                    p.x = sx; p.y = sy; p.angle = 0.0;
-                    p.beh.put("Pin", new double[]{ uaz.uid, 1, 0, 0, 0 });
-                }
-            }
-        }
-        // Attach tire dirt (t807) on rear wheels & hood engine smoke (t816) just like Car_respawn_uaz
-        for (int ip = 1; ip <= 2; ip++) {
-            double wx = lib.imagePoint(uaz, (double) ip, true), wy = lib.imagePoint(uaz, (double) ip, false);
-            GameData.Inst dirt = create(data.types.get(807), "items_on_ground", wx, wy);
-            if (dirt != null) {
-                dirt.angle = Math.PI;
-                dirt.beh.put("Pin", new double[]{ uaz.uid, 0, wx - sx, wy - sy, Math.PI });
-                if (dirt.vars != null && dirt.vars.length > 0) dirt.vars[0] = (double) uaz.uid;
-            }
-        }
-        double smx = lib.imagePoint(uaz, "smoke", true), smy = lib.imagePoint(uaz, "smoke", false);
-        GameData.Inst smoke = create(data.types.get(816), "Buildings", smx, smy);
-        if (smoke != null) {
-            smoke.angle = Math.toRadians(270.0);
-            smoke.beh.put("Pin", new double[]{ uaz.uid, 1, smx - sx, smy - sy, 0 });
-            if (smoke.vars != null && smoke.vars.length > 0) smoke.vars[0] = (double) uaz.uid;
-        }
-    }
     /** Keeps vehicle entry/exit clean (safe door-side exit unstuck, clears floating joystick on entry, spaces coupled pedals cleanly, and keeps fuel/HP bars & warning icons live). */
     private void syncVehicleState() {
         if (layout == null || !layout.name.equals("Map")) return;
-        maybeSpawnTestNearCar();
         GameData.Inst pc = firstLive(172), pb = firstLive(184);
         if (pc == null || pb == null) return;
         boolean inCar = pc.vars != null && pc.vars.length > 44 && Values.num(pc.vars[44]) != 0;
@@ -2530,7 +2452,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
-        wasInCar = false; lastDrivenCarUid = -1; testNearCarSpawned = false; testNearCarReadyTime = -1.0;
+        wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
