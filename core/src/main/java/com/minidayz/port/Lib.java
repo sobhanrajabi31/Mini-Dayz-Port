@@ -477,7 +477,8 @@ public final class Lib {
             case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
             case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
-            case "system.acts.SetLayerForceOwnTexture": case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
+            case "system.acts.SetLayerForceOwnTexture": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.forceOwnTexture = i(a[1]) != 0; return false;
+            case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
             case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
             case "Flash.acts.StopFlashing": { double[] st = flashState(in, act.behavior); if (st != null) { st[4] = 0; in.visible = true; } return false; }
             case "Browser.acts.Close": e.requestExit(); return false;
@@ -642,7 +643,7 @@ public final class Lib {
                     case "SetLifeSpeedRandomiser": ps.lifeSpeedRandom = n(a[0]); return false;
                     case "SetOpacityRandomiser": ps.lifeOpacityRandom = n(a[0]); return false;
                     case "SetTimeout": ps.timeout = Math.max(0.001, n(a[0])); return false;
-                    case "SetEffect": defer(fn); return false;
+                    case "SetEffect": in.blendMode = i(a[0]); return false;
                     default: break; // fall through for SetAngle, SetPos, Destroy, SetInstanceVar, etc.
                 }
             }
@@ -758,6 +759,7 @@ public final class Lib {
                 }
                 defer(fn); return false;
             }
+            case "SetEffect": in.blendMode = i(a[0]); return false;
             case "SetEffectEnabled": defer(fn); return false;
             case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
             case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }

@@ -8,6 +8,17 @@ Versioning scheme:
 
 ---
 
+## [1.2.8] - 2026-12-09
+
+### Added
+- **Authentic Night Lighting & Off-Screen Layer Textures (`GameData.java`, `Lib.java`, `Gfx.java`, `LayoutRenderer.java`, `LibGdxGfx.java`, `Engine.java`):**
+  - Parsed Construct 2 per-instance blend modes (`wm[10]` -> `Inst.blendMode`) and per-layer `forceOwnTexture` (`ym[9]` -> `Layer.forceOwnTexture`), and implemented `system.acts.SetLayerForceOwnTexture` plus `SetEffect` blend-mode switching across world plugins and particles.
+  - Added hardware-accelerated RGBA8888 off-screen `FrameBuffer` rendering (`beginLayerTexture` / `endLayerTexture`) and full Construct 2 OpenGL ES blend modes (`Normal`, `Additive`, `Copy`, `Destination-Over`, `Source-In`, `Destination-In`, `Source-Out`, `Destination-Out`, `Source-Atop`, `Destination-Atop`) using exact premultiplied-alpha FBO accumulation (`glBlendFuncSeparate`) and premultiplied screen compositing (`GL_ONE, GL_ONE_MINUS_SRC_ALPHA`).
+  - Restores smooth, halo-free `Destination-Out` light cutouts carving through the `night` darkness overlay (`t231`) for flashlights, headlamps, campfires, flares, player ambient glow (`t252`), gunshot/explosion muzzle flashes (`t254`), military/radio light towers (`t657`), and UAZ/Volga headlights (`t822`), with automatic FBO activation whenever any destination-mask light is on-screen (including seamlessly after loading night saves).
+- **Ultra-Wide Viewport Night & NVG Coverage (`Engine.java`):** Added `syncNightOverlayBounds()` so active night darkness (`t231`) and Night Vision Goggles (`t701`) overlays always cover the full screen width/height on ultra-wide Android displays with `t231` locked at the bottom of layer `night`.
+
+---
+
 ## [1.2.7] - 2026-12-08
 
 ### Added

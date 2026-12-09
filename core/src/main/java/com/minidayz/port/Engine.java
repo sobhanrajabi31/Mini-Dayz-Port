@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.7";
+    public static final String PORT_VERSION = "1.2.8";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
@@ -1460,6 +1460,42 @@ public final class Engine {
             lastDrivenCarUid = -1;
         }
     }
+    /** Ensures active night darkness overlay (t231) and NVG tint overlay (t701) cover ultra-wide Android viewports
+     *  completely and keeps t231 at the bottom of layer 'night' so Destination-Out lights (t252/t254/t657/t822) always carve it cleanly. */
+    private void syncNightOverlayBounds() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        double baseW = Math.max(viewW, 100.0);
+        double baseH = Math.max(viewH, 100.0);
+        if (data.types.size() > 231) {
+            List<GameData.Inst> nights = data.types.get(231).live;
+            for (int k = 0, n = nights.size(); k < n; k++) {
+                GameData.Inst o = nights.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.w <= 10.0) continue;
+                double sc = (o.layer != null && o.layer.scale > 0.0) ? o.layer.scale : 1.0;
+                double minW = baseW / sc + 160.0;
+                double minH = baseH / sc + 160.0;
+                if (o.w < minW) o.w = minW;
+                if (o.h < minH) o.h = minH;
+                if (o.layer != null && o.layer.insts.size() > 1 && o.layer.insts.get(0) != o) {
+                    o.layer.insts.remove(o);
+                    o.layer.insts.add(0, o);
+                }
+            }
+        }
+        if (data.types.size() > 701) {
+            List<GameData.Inst> nvgs = data.types.get(701).live;
+            for (int k = 0, n = nvgs.size(); k < n; k++) {
+                GameData.Inst o = nvgs.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.w <= 100.0) continue;
+                double sc = (o.layer != null && o.layer.scale > 0.0) ? o.layer.scale : 1.0;
+                double minW = baseW / sc + 160.0;
+                double minH = baseH / sc + 160.0;
+                if (o.w < minW) o.w = minW;
+                if (o.h < minH) o.h = minH;
+            }
+        }
+    }
+
     /** Runs right after lib.updatePins(): anchors car hood smoke (t816) above the car body & rear tire dirt (t807) behind the wheels,
      *  and adds smooth sub-30-degree visual angle interpolation + engine/road suspension bounce to t805 (UAZ) and t813 (Volga). */
     private void syncVehicleVisuals() {
@@ -2547,6 +2583,7 @@ public final class Engine {
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, car bodies t805/t813, etc.) on the exact same frame they move
         syncVehicleVisuals();
+        syncNightOverlayBounds();
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
         if (pendingSave != null) {                                              // System: Save / Load state run at the end of the tick, like the original runtime
             String slot = pendingSave; pendingSave = null; trace.add("SAVE " + slot + " tick " + tickCount + " layout " + layout.name + " level_loading=" + globals.get("level_loading") + " sav_checked=" + globals.get("sav_checked") + " t85=" + data.types.get(85).live.size() + " t736=" + data.types.get(736).live.size());

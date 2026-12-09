@@ -2,7 +2,7 @@
 
 A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
 
-> **Current Release:** `Port v1.2.7` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+> **Current Release:** `Port v1.2.8` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
@@ -35,7 +35,7 @@ This repository uses semantic-style versioning tailored to the port roadmap:
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
 
-The active version (`Port v1.2.7`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+The active version (`Port v1.2.8`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -112,7 +112,7 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] **Hotfix (`1.2.5`):** Car trunk animation & loot drop fix (`deathRow` SOL parity), `"Mismatch"` ammo counter coercion fix (`Values.cmp`), smooth Unlocks/Achievements fade transitions, persistent top-left version badge, full-canopy tree/car separation, and zombie building-perimeter & wall-unstuck enforcement
 - [x] **Stage 4 (`1.2.6`):** External Links & Online References Complete Removal — Full audit and complete scrubbing of all remaining external URLs, telemetry endpoints, account/store links, and Main Menu social/promo buttons (`Facebook`, `VK`, `Arma Mobile Ops`) across Java sources and bundled game assets (`data.js`) so the port contains zero external web references
 - [x] **Stage 5 (`1.2.7`):** Full Construct 2 Particle System & Vehicle Physics Overhaul — All particle emitters (Molotov flames, grenade sparks, muzzle dust, airdrop smoke, car tire dirt & engine smoke) plus complete `Car` steering/drift-recovery fix (`angleClockwise`), true wall-normal bounce, obstacle smashing (`registerCollision`), live rotated vehicle solids, safe car-exit door placement, and driving UI/tree-sweep fixes
-- [ ] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers)
+- [x] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers) & ultra-wide night/NVG overlay coverage
 - [ ] **Stage 7 (`1.2.9`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
 - [ ] **Stage 8 (`1.2.10`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
 - [ ] **Stage 9+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1

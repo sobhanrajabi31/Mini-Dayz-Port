@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.glutils.FrameBuffer;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -29,6 +30,10 @@ public final class LibGdxGfx implements Gfx {
     private final ArrayDeque<double[]> layerStack = new ArrayDeque<double[]>();
 
     private boolean batchOpen;
+    private FrameBuffer layerFbo;
+    private int fboW, fboH;
+    private boolean inFbo;
+    private int curBlendMode = BLEND_NORMAL;
     private double scrW = 1, scrH = 1, unit = 1;
     private double viewL, viewT, viewR, viewB;
     private double curCx, curCy, curScale = 1;
@@ -165,8 +170,109 @@ public final class LibGdxGfx implements Gfx {
         culled = 0;
         layerStack.clear();
         if (batchOpen) { batch.end(); batchOpen = false; }
+        if (inFbo && layerFbo != null) {
+            try { layerFbo.end(); } catch (Throwable ignored) { }
+        }
+        inFbo = false;
+        curBlendMode = BLEND_NORMAL;
         Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+    }
+
+    private boolean ensureFbo(int w, int h) {
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        if (layerFbo != null && fboW == w && fboH == h) return true;
+        if (layerFbo != null) {
+            try { layerFbo.dispose(); } catch (Throwable ignored) { }
+            layerFbo = null;
+            fboW = fboH = 0;
+        }
+        try {
+            layerFbo = new FrameBuffer(Pixmap.Format.RGBA8888, w, h, false);
+            layerFbo.getColorBufferTexture().setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+            fboW = w;
+            fboH = h;
+            return true;
+        } catch (Throwable t) {
+            Gdx.app.error("MiniDayZ", "FBO allocation failed (" + w + "x" + h + ")", t);
+            layerFbo = null;
+            fboW = fboH = 0;
+            return false;
+        }
+    }
+
+    private void applyBlendFunc(int mode) {
+        curBlendMode = mode;
+        if (inFbo) {
+            // Inside RGBA8888 FBO we accumulate premultiplied RGB + exact Porter-Duff alpha
+            // from straight-alpha SpriteBatch textures so Destination-Out cutouts carve cleanly.
+            switch (mode) {
+                case BLEND_ADDITIVE:
+                    batch.setBlendFunctionSeparate(GL20.GL_SRC_ALPHA, GL20.GL_ONE, GL20.GL_ONE, GL20.GL_ONE);
+                    break;
+                case BLEND_COPY:
+                    batch.setBlendFunctionSeparate(GL20.GL_SRC_ALPHA, GL20.GL_ZERO, GL20.GL_ONE, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_OVER:
+                    batch.setBlendFunctionSeparate(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ONE, GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ONE);
+                    break;
+                case BLEND_SRC_IN:
+                    batch.setBlendFunctionSeparate(GL20.GL_DST_ALPHA, GL20.GL_ZERO, GL20.GL_DST_ALPHA, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_IN:
+                    batch.setBlendFunction(GL20.GL_ZERO, GL20.GL_SRC_ALPHA);
+                    break;
+                case BLEND_SRC_OUT:
+                    batch.setBlendFunctionSeparate(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ZERO, GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_OUT:
+                    batch.setBlendFunction(GL20.GL_ZERO, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    break;
+                case BLEND_SRC_ATOP:
+                    batch.setBlendFunctionSeparate(GL20.GL_DST_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, GL20.GL_ZERO, GL20.GL_ONE);
+                    break;
+                case BLEND_DEST_ATOP:
+                    batch.setBlendFunctionSeparate(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_SRC_ALPHA, GL20.GL_ONE, GL20.GL_ZERO);
+                    break;
+                default:
+                    batch.setBlendFunctionSeparate(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA, GL20.GL_ONE, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    break;
+            }
+        } else {
+            switch (mode) {
+                case BLEND_ADDITIVE:
+                    batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE);
+                    break;
+                case BLEND_COPY:
+                    batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_OVER:
+                    batch.setBlendFunction(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ONE);
+                    break;
+                case BLEND_SRC_IN:
+                    batch.setBlendFunction(GL20.GL_DST_ALPHA, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_IN:
+                    batch.setBlendFunction(GL20.GL_ZERO, GL20.GL_SRC_ALPHA);
+                    break;
+                case BLEND_SRC_OUT:
+                    batch.setBlendFunction(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_ZERO);
+                    break;
+                case BLEND_DEST_OUT:
+                    batch.setBlendFunction(GL20.GL_ZERO, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    break;
+                case BLEND_SRC_ATOP:
+                    batch.setBlendFunction(GL20.GL_DST_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    break;
+                case BLEND_DEST_ATOP:
+                    batch.setBlendFunction(GL20.GL_ONE_MINUS_DST_ALPHA, GL20.GL_SRC_ALPHA);
+                    break;
+                default:
+                    batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+                    break;
+            }
+        }
     }
 
     private void applyLayer(double cx, double cy, double scale) {
@@ -188,6 +294,7 @@ public final class LibGdxGfx implements Gfx {
         if (batchOpen) { batch.end(); batchOpen = false; }
         layerStack.push(new double[]{curCx, curCy, curScale, viewL, viewT, viewR, viewB});
         applyLayer(cx, cy, scale);
+        applyBlendFunc(BLEND_NORMAL);
         batch.begin();
         batchOpen = true;
     }
@@ -198,6 +305,71 @@ public final class LibGdxGfx implements Gfx {
             double[] p = layerStack.pop();
             if (!layerStack.isEmpty()) {
                 applyLayer(p[0], p[1], p[2]);
+                applyBlendFunc(BLEND_NORMAL);
+                batch.begin();
+                batchOpen = true;
+            } else {
+                viewL = p[3]; viewT = p[4]; viewR = p[5]; viewB = p[6];
+            }
+        }
+    }
+
+    @Override public void setBlendMode(int mode) {
+        if (mode != curBlendMode) applyBlendFunc(mode);
+    }
+
+    @Override public boolean beginLayerTexture(double cx, double cy, double scale) {
+        int w = Math.max(1, (int) Math.round(scrW));
+        int h = Math.max(1, (int) Math.round(scrH));
+        if (!ensureFbo(w, h)) {
+            pushLayer(cx, cy, scale);
+            return false;
+        }
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        layerStack.push(new double[]{curCx, curCy, curScale, viewL, viewT, viewR, viewB});
+        layerFbo.begin();
+        Gdx.gl.glClearColor(0f, 0f, 0f, 0f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        inFbo = true;
+        applyLayer(cx, cy, scale);
+        applyBlendFunc(BLEND_NORMAL);
+        batch.begin();
+        batchOpen = true;
+        return true;
+    }
+
+    @Override public void endLayerTexture(double layerAlpha) {
+        if (!inFbo || layerFbo == null) {
+            popLayer();
+            return;
+        }
+        if (batchOpen) { batch.end(); batchOpen = false; }
+        layerFbo.end();
+        inFbo = false;
+        curBlendMode = BLEND_NORMAL;
+
+        float a = (float) Math.max(0.0, Math.min(1.0, layerAlpha));
+        if (a > 0.001f) {
+            camera.setToOrtho(true, (float) scrW, (float) scrH);
+            camera.update();
+            batch.setProjectionMatrix(camera.combined);
+            batch.setBlendFunction(GL20.GL_ONE, GL20.GL_ONE_MINUS_SRC_ALPHA);
+            batch.begin();
+            batch.setColor(a, a, a, a);
+            Texture tex = layerFbo.getColorBufferTexture();
+            // FBO was rendered with Y-down projection (top of world at GL texture v=1),
+            // so flipY=false maps v=1 back to screen top (y=0) under the Y-down screen camera.
+            batch.draw(tex, 0f, 0f, (float) scrW, (float) scrH, 0, 0, fboW, fboH, false, false);
+            batch.end();
+            batch.setColor(1f, 1f, 1f, 1f);
+            batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        if (!layerStack.isEmpty()) {
+            double[] p = layerStack.pop();
+            if (!layerStack.isEmpty()) {
+                applyLayer(p[0], p[1], p[2]);
+                applyBlendFunc(BLEND_NORMAL);
                 batch.begin();
                 batchOpen = true;
             } else {
@@ -327,6 +499,11 @@ public final class LibGdxGfx implements Gfx {
 
     public void dispose() {
         if (batchOpen) { batch.end(); batchOpen = false; }
+        if (inFbo && layerFbo != null) {
+            try { layerFbo.end(); } catch (Throwable ignored) { }
+            inFbo = false;
+        }
+        if (layerFbo != null) { layerFbo.dispose(); layerFbo = null; fboW = fboH = 0; }
         batch.dispose();
         for (Texture t : textures.values()) { if (t != null) t.dispose(); }
         textures.clear();
