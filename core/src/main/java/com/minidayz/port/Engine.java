@@ -38,6 +38,8 @@ public final class Engine {
     /** Port build revision displayed on the Main Menu (incremented with every update). */
     public static final String PORT_VERSION = "1.2.9";
     public static final int BTN_SHOW_FPS = 9901;
+    static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
+    private static final Object[] EMPTY_ARGS = new Object[0];
     public volatile boolean showFps;
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
@@ -309,7 +311,7 @@ public final class Engine {
         Map<String, Object> g = new HashMap<String, Object>(); int ng = in.readInt(); for (int k = 0; k < ng; k++) { String key = in.readUTF(); g.put(key, getVal(in)); }
         Map<String, Boolean> gs = new HashMap<String, Boolean>(); int ngs = in.readInt(); for (int k = 0; k < ngs; k++) { String key = in.readUTF(); gs.put(key, in.readBoolean()); }
         // --- the world is rebuilt: nothing of the running layout survives
-        for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
+        for (GameData.Type t : data.types) { t.live.clear(); t.sol = EMPTY_SOL; t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); queued.clear(); uidMap.clear();
         lib.resetState();
         layout = src.copy();
@@ -2375,42 +2377,49 @@ public final class Engine {
         }
         return Double.NaN;
     }
+    private int[] sortSlots = new int[64];
+    private GameData.Inst[] sortObjs = new GameData.Inst[64];
+    private double[] sortYs = new double[64];
     /** Sorts visible depth-sortable obstacles in-place within ly.insts by ascending ground-base Y without disturbing non-sortable layer items. */
     private void sortVisibleLayerObstacles(GameData.Layer ly, double px, double py) {
         List<GameData.Inst> insts = ly.insts;
         int n = insts.size();
         if (n < 2) return;
-        List<Integer> slots = new ArrayList<Integer>(48);
-        List<GameData.Inst> objs = new ArrayList<GameData.Inst>(48);
-        List<Double> ys = new ArrayList<Double>(48);
+        int m = 0;
         for (int k = 0; k < n; k++) {
             GameData.Inst in = insts.get(k);
             if (in.dead || !in.visible || in.y < -400) continue;
             if (Math.abs(in.x - px) > 540 || Math.abs(in.y - py) > 380) continue;
             double by = sortableObstacleBaseY(in);
             if (Double.isNaN(by)) continue;
-            slots.add(k); objs.add(in); ys.add(by);
+            if (m >= sortSlots.length) {
+                int cap = sortSlots.length * 2;
+                sortSlots = Arrays.copyOf(sortSlots, cap);
+                sortObjs = Arrays.copyOf(sortObjs, cap);
+                sortYs = Arrays.copyOf(sortYs, cap);
+            }
+            sortSlots[m] = k; sortObjs[m] = in; sortYs[m] = by; m++;
         }
-        int m = objs.size();
         if (m < 2) return;
         // Insertion sort (nearly already sorted every tick -> O(m))
         boolean changed = false;
         for (int i = 1; i < m; i++) {
-            GameData.Inst cur = objs.get(i);
-            double cy = ys.get(i);
+            GameData.Inst cur = sortObjs[i];
+            double cy = sortYs[i];
             int j = i - 1;
-            while (j >= 0 && ys.get(j) > cy) {
-                objs.set(j + 1, objs.get(j));
-                ys.set(j + 1, ys.get(j));
+            while (j >= 0 && sortYs[j] > cy) {
+                sortObjs[j + 1] = sortObjs[j];
+                sortYs[j + 1] = sortYs[j];
                 j--;
                 changed = true;
             }
-            objs.set(j + 1, cur);
-            ys.set(j + 1, cy);
+            sortObjs[j + 1] = cur;
+            sortYs[j + 1] = cy;
         }
         if (changed) {
-            for (int i = 0; i < m; i++) insts.set(slots.get(i), objs.get(i));
+            for (int i = 0; i < m; i++) insts.set(sortSlots[i], sortObjs[i]);
         }
+        for (int i = 0; i < m; i++) sortObjs[i] = null;
     }
     /** Destroys stale sub-menu overlays when dragging items, or orphan empty t642(sub_menu_title) boxes left with no buttons and blank text. */
     void hideEmptyOrStaleSubMenu(boolean force) {
@@ -2638,7 +2647,7 @@ public final class Engine {
             for (GameData.Layout l0 : data.layouts) for (GameData.Inst ni : l0.nonWorld) if (ni.type.global) { GameData.Inst c0 = ni.copy(); c0.layer = null; addLive(c0); }
         List<GameData.Inst> keep = new ArrayList<GameData.Inst>(); Set<Integer> keepUids = new HashSet<Integer>();
         for (GameData.Type t : data.types) if (t.global) for (GameData.Inst i : t.live) if (!i.dead) { keep.add(i); keepUids.add(i.uid); }
-        for (GameData.Type t : data.types) { t.live.clear(); t.sol.clear(); t.solAll = true; }
+        for (GameData.Type t : data.types) { t.live.clear(); t.sol = EMPTY_SOL; t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
@@ -2807,8 +2816,8 @@ public final class Engine {
             int callerN = 0; for (Event p = curEvent; p != null; p = p.parent) callerN += p.solTypes.length;
             int[] tsa = t.types;
             if (callerN > 0) { tsa = java.util.Arrays.copyOf(t.types, t.types.length + callerN); int q = t.types.length; for (Event p = curEvent; p != null; p = p.parent) for (int ti : p.solTypes) tsa[q++] = ti; }
-            Snap snap = snap(tsa);
-            for (int ti : tsa) { GameData.Type ty = data.types.get(ti); ty.solAll = true; ty.sol = new ArrayList<GameData.Inst>(); }
+            int snapMark = pushSnap(tsa);
+            for (int ti : tsa) { GameData.Type ty = data.types.get(ti); ty.solAll = true; ty.sol = EMPTY_SOL; }
             int pushed = 0;
             try {
                 boolean ok = true;
@@ -2821,7 +2830,7 @@ public final class Engine {
                     if (!r) { ok = false; break; }
                 }
                 if (ok) runBlock(t.e, t.cond);
-            } finally { unsnap(snap); while (pushed-- > 0) scopes.pop(); trigPayload = sp; trigInst = si; trigCnd = sc; elseRan = se; }
+            } finally { popSnap(snapMark); while (pushed-- > 0) scopes.pop(); trigPayload = sp; trigInst = si; trigCnd = sc; elseRan = se; }
         }
         if (anyTopLevel && curEvent == null) clearDeathRow();
     }
@@ -2845,7 +2854,7 @@ public final class Engine {
         if (e.kind != EventModel.EV_BLOCK) return;
         if (e.isGroup && !groupOn(e)) return;
         if (e.isTrigger && trigIndex < 0) return;
-        Snap snap = snap(e.solTypes);
+        int snapMark = pushSnap(e.solTypes);
         boolean pushed = false;
         try {
             for (Event s : e.subs) if (s.kind == EventModel.EV_VARIABLE) { if (!pushed) { scopes.push(new HashMap<String, Object>()); pushed = true; } declare(scopes.peek(), s); }
@@ -2872,7 +2881,7 @@ public final class Engine {
                             }
                         }
                         if (runCnd(e, c, i == trigIndex)) ok = true;
-                        if (restored != null) for (int rk = 0; rk < restored.size(); rk++) restored.get(rk).sol = new ArrayList<GameData.Inst>();
+                        if (restored != null) for (int rk = 0; rk < restored.size(); rk++) restored.get(rk).sol = EMPTY_SOL;
                         continue;
                     }
                     GameData.Type t = data.types.get(c.objType);
@@ -2906,7 +2915,7 @@ public final class Engine {
                 ok = true;
                 for (int i = 0; i < e.conds.size(); i++) {
                     Cnd c = e.conds.get(i);
-                    if (c.looping) { runLoop(e, i, trigIndex, snap); ok = false; break; }
+                    if (c.looping) { runLoop(e, i, trigIndex, snapMark); ok = false; break; }
                     long pt = prof == null ? 0 : System.nanoTime();
                     boolean cr = runCnd(e, c, i == trigIndex);
                     if (prof != null) profAdd("C " + fn[c.func], pt);
@@ -2915,12 +2924,12 @@ public final class Engine {
             }
             if (ok) { if (e.hasElse) elseRan = true; runActions(e, 0); }
         } finally {
-            unsnap(snap);
+            popSnap(snapMark);
             if (pushed) scopes.pop();
         }
     }
 
-    private void runLoop(Event e, int L, int trigIndex, Snap snap) {
+    private void runLoop(Event e, int L, int trigIndex, int snapMark) {
         Cnd c = e.conds.get(L);
         ownerType = c.objType;
         Loop lp = lib.loop(fn[c.func], c);
@@ -2931,8 +2940,8 @@ public final class Engine {
                 for (int guard = 0; guard < 200000; guard++) {
                     lp.index = guard; boolean ok = true;
                     for (int j = L + 1; j < e.conds.size(); j++) if (!runCnd(e, e.conds.get(j), j == trigIndex)) { ok = false; break; }
-                    if (!ok) { unsnap(snap); break; }
-                    runActions(e, 0); unsnap(snap);
+                    if (!ok) { restoreSnap(snapMark); break; }
+                    runActions(e, 0); restoreSnap(snapMark);
                 }
                 return;
             }
@@ -2941,7 +2950,7 @@ public final class Engine {
                 for (int j = L + 1; j < e.conds.size(); j++) if (!runCnd(e, e.conds.get(j), j == trigIndex)) { ok = false; break; }
                 if (ok) runActions(e, 0);
                 lp.iterEnd();
-                unsnap(snap);
+                restoreSnap(snapMark);
             }
         } finally { loops.pop(); }
     }
@@ -3021,21 +3030,31 @@ public final class Engine {
             boolean r = objCnd(name, c, one, a, asTrigger);
             return r != c.inverted;
         }
-        List<GameData.Inst> kept = new ArrayList<GameData.Inst>();
+        int n = pool.size();
+        if (n == 0) {
+            if (lib.picksItself(name)) return false;
+            t.solAll = false; t.sol = EMPTY_SOL;
+            if (t.container != null) syncContainer(t);
+            return false;
+        }
+        List<GameData.Inst> kept = null;
         if (c.pure == 0) { boolean v = false; for (Param p : c.params) if (varies(p, c.objType) || impureParam(p)) v = true; c.pure = (byte) (v ? 2 : 1); }
         Object[] hoisted = null;
-        if (c.pure == 1 && !pool.isEmpty()) { ownerType = c.objType; solIndex = 0; hoisted = evalParams(c.params, c.objType); }   // parameters are the same for every instance: evaluate once
+        if (c.pure == 1) { ownerType = c.objType; solIndex = 0; hoisted = evalParams(c.params, c.objType); }   // parameters are the same for every instance: evaluate once
         boolean keepPending = !t.solAll && !deathRowSet.isEmpty();
-        for (int i = 0, n = pool.size(); i < n; i++) {
+        for (int i = 0; i < n; i++) {
             GameData.Inst in = pool.get(i); if (in.dead && !(keepPending && deathRowSet.contains(in))) continue;
             ownerType = c.objType; solIndex = i;
             Object[] a = hoisted != null ? hoisted : evalParams(c.params, c.objType);
-            if (objCnd(name, c, in, a, asTrigger) != c.inverted) kept.add(in);
+            if (objCnd(name, c, in, a, asTrigger) != c.inverted) {
+                if (kept == null) kept = new ArrayList<GameData.Inst>(Math.min(n, 8));
+                kept.add(in);
+            }
         }
         if (lib.picksItself(name)) { return !t.sol.isEmpty() || t.solAll && !t.live.isEmpty(); }   // PickByUID & co. set the SOL themselves
-        t.solAll = false; t.sol = kept;
+        t.solAll = false; t.sol = kept != null ? kept : EMPTY_SOL;
         if (t.container != null) syncContainer(t);
-        return !kept.isEmpty();
+        return kept != null;
     }
 
     /** @return true if the action asked to suspend the event (Wait). */
@@ -3104,20 +3123,49 @@ public final class Engine {
         return false;
     }
 
-    // ------------------------------------------------------------------ SOL helpers
-    static final class Snap { GameData.Type[] t; List<GameData.Inst>[] sol; boolean[] all; }
-    private static final Snap EMPTY_SNAP = new Snap();
+    // ------------------------------------------------------------------ SOL helpers (flat zero-GC snapshot stack)
+    private GameData.Type[] snapT = new GameData.Type[512];
     @SuppressWarnings("unchecked")
-    private Snap snap(int[] types) {
-        if (types.length == 0) return EMPTY_SNAP;
-        Snap s = new Snap(); s.t = new GameData.Type[types.length]; s.sol = new List[types.length]; s.all = new boolean[types.length];
-        for (int k = 0; k < types.length; k++) { GameData.Type ty = data.types.get(types[k]); s.t[k] = ty; s.sol[k] = ty.sol; s.all[k] = ty.solAll; }   // selection lists are replaced, never edited, so no copy is needed
-        return s;
+    private List<GameData.Inst>[] snapS = new List[512];
+    private boolean[] snapA = new boolean[512];
+    private int snapTop;
+    @SuppressWarnings("unchecked")
+    private int pushSnap(int[] types) {
+        int mark = snapTop;
+        int len = types.length;
+        if (len == 0) return mark;
+        if (snapTop + len > snapT.length) {
+            int cap = Math.max(snapT.length * 2, snapTop + len + 64);
+            snapT = Arrays.copyOf(snapT, cap);
+            snapS = Arrays.copyOf(snapS, cap);
+            snapA = Arrays.copyOf(snapA, cap);
+        }
+        for (int k = 0; k < len; k++) {
+            GameData.Type ty = data.types.get(types[k]);
+            int idx = snapTop++;
+            snapT[idx] = ty;
+            snapS[idx] = ty.sol;
+            snapA[idx] = ty.solAll;
+        }
+        return mark;
     }
-    private void unsnap(Snap s) {
-        if (s.t == null) return;
-        for (int k = 0; k < s.t.length; k++) { GameData.Type ty = s.t[k]; ty.sol = s.sol[k]; ty.solAll = s.all[k];
-            if (!ty.solAll) for (int j = ty.sol.size() - 1; j >= 0; j--) { GameData.Inst inst = ty.sol.get(j); if (inst.dead && !deathRowSet.contains(inst)) ty.sol.remove(j); } }
+    private void restoreSnap(int mark) {
+        for (int k = mark; k < snapTop; k++) {
+            GameData.Type ty = snapT[k];
+            ty.sol = snapS[k];
+            ty.solAll = snapA[k];
+            if (!ty.solAll) {
+                for (int j = ty.sol.size() - 1; j >= 0; j--) {
+                    GameData.Inst inst = ty.sol.get(j);
+                    if (inst.dead && !deathRowSet.contains(inst)) ty.sol.remove(j);
+                }
+            }
+        }
+    }
+    private void popSnap(int mark) {
+        restoreSnap(mark);
+        for (int k = mark; k < snapTop; k++) { snapT[k] = null; snapS[k] = null; }
+        snapTop = mark;
     }
     private Map<GameData.Type, List<GameData.Inst>> snapshot(int[] types) {
         Map<GameData.Type, List<GameData.Inst>> m = new HashMap<GameData.Type, List<GameData.Inst>>();
@@ -3172,12 +3220,12 @@ public final class Engine {
         for (Wait w : new ArrayList<Wait>(waits)) {
             if (time < w.until) continue;
             waits.remove(w);
-            Snap before = snap(w.e.solTypes);                         // the resumed event must not leak its selection into other events
+            int before = pushSnap(w.e.solTypes);                         // the resumed event must not leak its selection into other events
             for (Map.Entry<GameData.Type, List<GameData.Inst>> en : w.sol.entrySet()) {
                 en.getKey().solAll = false; List<GameData.Inst> l = new ArrayList<GameData.Inst>(); for (GameData.Inst i : en.getValue()) if (!i.dead) l.add(i); en.getKey().sol = l;
             }
             boolean pushed = false; if (w.scope != null) { scopes.push(w.scope); pushed = true; }
-            try { runActions(w.e, w.nextAct); } finally { if (pushed) scopes.pop(); unsnap(before); }
+            try { runActions(w.e, w.nextAct); } finally { if (pushed) scopes.pop(); popSnap(before); }
             clearDeathRow();
         }
     }
@@ -3292,16 +3340,18 @@ public final class Engine {
     /** Adds an instance to its type and to every family of the type (family lists hold the instances of all members). */
     void addLive(GameData.Inst i) { i.type.live.add(i); for (int k = 0; k < i.type.families.size(); k++) i.type.families.get(k).live.add(i); }
     void removeLive(GameData.Inst i) {
-        i.type.live.remove(i); i.type.sol.remove(i);
-        for (int k = 0; k < i.type.families.size(); k++) { GameData.Type f = i.type.families.get(k); f.live.remove(i); f.sol.remove(i); }
-        if (i.type.container != null) for (GameData.Type c : i.type.container) c.sol.remove(i);
+        i.type.live.remove(i); if (!i.type.sol.isEmpty()) i.type.sol.remove(i);
+        for (int k = 0; k < i.type.families.size(); k++) { GameData.Type f = i.type.families.get(k); f.live.remove(i); if (!f.sol.isEmpty()) f.sol.remove(i); }
+        if (i.type.container != null) for (GameData.Type c : i.type.container) if (!c.sol.isEmpty()) c.sol.remove(i);
     }
     public GameData.Inst byUid(int uid) { GameData.Inst i = uidMap.get(uid); return i == null || i.dead ? null : i; }
 
     // ------------------------------------------------------------------ parameters + expressions
     Object[] evalParams(List<Param> ps, int owner) {
-        Object[] r = new Object[ps.size()];
-        for (int i = 0; i < r.length; i++) r[i] = evalParam(ps.get(i));
+        int n = ps.size();
+        if (n == 0) return EMPTY_ARGS;
+        Object[] r = new Object[n];
+        for (int i = 0; i < n; i++) r[i] = evalParam(ps.get(i));
         return r;
     }
     private Object evalParam(Param p) {
@@ -3332,7 +3382,12 @@ public final class Engine {
                 return truthy ? eval(x.b) : eval(x.c);
             }
             case EventModel.X_EVENTVAR: { Object v = lookupVar(x.name); return v == null ? (Object) 0.0 : v; }
-            case EventModel.X_SYSTEM: { Object[] a = new Object[x.args.size()]; for (int i = 0; i < a.length; i++) a[i] = eval(x.args.get(i)); return lib.sysExp(fn[x.func], a); }
+            case EventModel.X_SYSTEM: {
+                int an = x.args.size();
+                Object[] a = an == 0 ? EMPTY_ARGS : new Object[an];
+                for (int i = 0; i < an; i++) a[i] = eval(x.args.get(i));
+                return lib.sysExp(fn[x.func], a);
+            }
             case EventModel.X_OBJECT: case EventModel.X_BEHAVIOR: case EventModel.X_INSTVAR: return objExp(x);
             default: {
                 Object a = eval(x.a), b = eval(x.b);
@@ -3373,10 +3428,13 @@ public final class Engine {
             if (in == null || vi >= in.vars.length) return x.returnsString ? (Object) "" : (Object) 0.0;
             return in.vars[vi];
         }
-        Object[] a = new Object[x.args.size()];
-        int so = ownerType, ss = solIndex;                  // argument expressions must not disturb the instance being read
-        for (int i = 0; i < a.length; i++) a[i] = eval(x.args.get(i));
-        ownerType = so; solIndex = ss;
+        int an = x.args.size();
+        Object[] a = an == 0 ? EMPTY_ARGS : new Object[an];
+        if (an > 0) {
+            int so = ownerType, ss = solIndex;                  // argument expressions must not disturb the instance being read
+            for (int i = 0; i < an; i++) a[i] = eval(x.args.get(i));
+            ownerType = so; solIndex = ss;
+        }
         Object r = lib.objExp(fn[x.func], t, in, a, x.name);
         return r == null ? (x.returnsString ? (Object) "" : (Object) 0.0) : r;
     }

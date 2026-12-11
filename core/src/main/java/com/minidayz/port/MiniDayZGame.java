@@ -242,13 +242,13 @@ public final class MiniDayZGame extends ApplicationAdapter {
             return;
         }
 
-        long frameStartNs = System.nanoTime();
         boolean got = false;
         try { got = lock.tryLock(16, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
         if (!got) {
             // Engine is inside a long frame (e.g. world generation); keep screen responsive without blocking GL thread
             return;
         }
+        long drawStartNs = System.nanoTime();
         boolean showPerf = false;
         boolean onMenu = false;
         try {
@@ -262,6 +262,7 @@ public final class MiniDayZGame extends ApplicationAdapter {
         } finally {
             lock.unlock();
         }
+        long drawEndNs = System.nanoTime();
         // Wake gameThread immediately to simulate the next frame in parallel with GPU swap
         synchronized (tickSignal) {
             tickRequested = true;
@@ -269,17 +270,16 @@ public final class MiniDayZGame extends ApplicationAdapter {
         }
 
         if (showPerf) {
-            long nowNs = System.nanoTime();
-            float fMs = (nowNs - frameStartNs) / 1e6f;
+            float fMs = (drawEndNs - drawStartNs) / 1e6f;
             avgFrameMs = avgFrameMs * 0.85f + fMs * 0.15f;
             perfFrames++;
-            if (perfWindowStartNs == 0L) perfWindowStartNs = nowNs;
-            long elapsedNs = nowNs - perfWindowStartNs;
+            if (perfWindowStartNs == 0L) perfWindowStartNs = drawEndNs;
+            long elapsedNs = drawEndNs - perfWindowStartNs;
             if (elapsedNs >= 500_000_000L || perfLine1.isEmpty()) {
                 if (elapsedNs >= 250_000_000L) {
                     dispFps = Math.round(perfFrames * 1e9f / elapsedNs);
                     perfFrames = 0;
-                    perfWindowStartNs = nowNs;
+                    perfWindowStartNs = drawEndNs;
                 } else {
                     dispFps = Gdx.graphics.getFramesPerSecond();
                 }

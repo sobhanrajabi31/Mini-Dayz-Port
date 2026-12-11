@@ -134,34 +134,42 @@ public final class Lib {
     }
 
     public boolean pickCnd(String fn, GameData.Type t, List<GameData.Inst> pool, Object[] a, Cnd c) {
-        List<GameData.Inst> kept = new ArrayList<GameData.Inst>();
+        int pn = pool.size();
+        if (pn == 0) {
+            t.solAll = false; t.sol = Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t);
+            return false;
+        }
+        List<GameData.Inst> kept = null;
         switch (fn) {
             case "Sprite.cnds.PickDistance": {
                 boolean far = i(a[0]) == 1; double px = n(a[1]), py = n(a[2]); GameData.Inst best = null; double bd = far ? -1 : Double.MAX_VALUE;
-                for (GameData.Inst x : pool) { if (x.dead) continue; double d = Math.hypot(x.x - px, x.y - py); if (far ? d > bd : d < bd) { bd = d; best = x; } }
+                for (int k = 0; k < pn; k++) { GameData.Inst x = pool.get(k); if (x.dead) continue; double d = Math.hypot(x.x - px, x.y - py); if (far ? d > bd : d < bd) { bd = d; best = x; } }
                 if (c.inverted) {
-                    for (GameData.Inst x : pool) if (!x.dead && x != best) kept.add(x);
+                    for (int k = 0; k < pn; k++) { GameData.Inst x = pool.get(k); if (!x.dead && x != best) { if (kept == null) kept = new ArrayList<GameData.Inst>(pn); kept.add(x); } }
                 } else if (best != null) {
-                    kept.add(best);
+                    kept = new ArrayList<GameData.Inst>(1); kept.add(best);
                 }
-                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t); return !kept.isEmpty(); }
+                t.solAll = false; t.sol = kept != null ? kept : Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t); return kept != null; }
             case "LOS.cnds.HasLOSToObject": {
-                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> others = new ArrayList<GameData.Inst>();
-                List<GameData.Inst> cand = e.picked(ot);
-                for (GameData.Inst x : pool) {
+                GameData.Type ot = e.data.types.get(i(a[0])); List<GameData.Inst> others = null;
+                List<GameData.Inst> cand = ot.solAll ? ot.live : ot.sol;
+                int on = cand.size();
+                boolean onMap = e.layout != null && e.layout.name.equals("Map");
+                for (int k = 0; k < pn; k++) {
+                    GameData.Inst x = pool.get(k);
                     if (x.dead) continue;
                     double[] p = x.beh.get(c.behavior); if (p == null || p.length < 3) continue;
                     int obsMode = (int) p[0];
-                    double range = p[1], halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
+                    double range = p[1], rangeSq = range * range, halfCone = Math.toRadians(p[2]) * 0.5 + 1e-6;
                     List<GameData.Type> customObs = obsMode == 1 ? losObstacles.get(x.type.index + "|" + c.behavior) : null;
                     double[] fmem = e.isZombieEye(x.type.index) ? zedSteer.get(x.uid) : null;
                     boolean flanking = fmem != null && e.time < fmem[1];
                     boolean seen = false;
-                    for (int oi = 0, on = cand.size(); oi < on; oi++) {
+                    for (int oi = 0; oi < on; oi++) {
                         GameData.Inst o = cand.get(oi);
-                        if (o == x || o.dead || (e.layout != null && e.layout.name.equals("Map") && (o.y < -400 || x.y < -400))) continue;
+                        if (o == x || o.dead || (onMap && (o.y < -400 || x.y < -400))) continue;
                         double dx = o.x - x.x, dy = o.y - x.y;
-                        if (dx * dx + dy * dy > range * range) continue;
+                        if (dx * dx + dy * dy > rangeSq) continue;
                         if (p[2] < 360.0 && !flanking) {
                             double ang = Math.atan2(dy, dx);
                             double diff = Math.abs(Math.atan2(Math.sin(ang - x.angle), Math.cos(ang - x.angle)));
@@ -169,28 +177,29 @@ public final class Lib {
                         }
                         if (!hasClearRay(x.x, x.y, o.x, o.y, x, o, obsMode, customObs)) continue;
                         seen = true;
-                        if (!c.inverted && !others.contains(o)) others.add(o);
+                        if (!c.inverted) { if (others == null) others = new ArrayList<GameData.Inst>(4); if (!others.contains(o)) others.add(o); }
                     }
-                    if (seen != c.inverted) kept.add(x);
+                    if (seen != c.inverted) { if (kept == null) kept = new ArrayList<GameData.Inst>(4); kept.add(x); }
                 }
-                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t);
-                if (!c.inverted) { ot.solAll = false; ot.sol = others; if (ot.container != null) e.syncContainer(ot); }
-                return !kept.isEmpty(); }
+                t.solAll = false; t.sol = kept != null ? kept : Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t);
+                if (!c.inverted) { ot.solAll = false; ot.sol = others != null ? others : Engine.EMPTY_SOL; if (ot.container != null) e.syncContainer(ot); }
+                return kept != null; }
             default: {                                                     // OnCollision / IsOverlapping
-                GameData.Type ot = e.data.types.get(i(a[0])); boolean onlyNew = fn.endsWith("OnCollision"); List<GameData.Inst> others = new ArrayList<GameData.Inst>();
-                List<GameData.Inst> cand = e.picked(ot);
-                for (GameData.Inst x : pool) { if (x.dead) continue; boolean hit = false;
-                    for (GameData.Inst o : cand) { if (o == x) continue;
+                GameData.Type ot = e.data.types.get(i(a[0])); boolean onlyNew = fn.endsWith("OnCollision"); List<GameData.Inst> others = null;
+                List<GameData.Inst> cand = ot.solAll ? ot.live : ot.sol;
+                int on = cand.size();
+                for (int k = 0; k < pn; k++) { GameData.Inst x = pool.get(k); if (x.dead) continue; boolean hit = false;
+                    for (int oi = 0; oi < on; oi++) { GameData.Inst o = cand.get(oi); if (o == x || o.dead) continue;
                         long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL);
                         boolean ov = overlaps(x, o) || (onlyNew && registeredCollisions.contains(key));
                         if (!ov) continue;
                         curPairs.add(key);
                         if (onlyNew && prevPairs.contains(key)) continue;
-                        hit = true; if (!c.inverted && !others.contains(o)) others.add(o); }
-                    if (hit != c.inverted) kept.add(x); }
-                t.solAll = false; t.sol = kept; if (t.container != null) e.syncContainer(t);
-                if (!c.inverted) { ot.solAll = false; ot.sol = others; if (ot.container != null) e.syncContainer(ot); }
-                return !kept.isEmpty(); }
+                        hit = true; if (!c.inverted) { if (others == null) others = new ArrayList<GameData.Inst>(4); if (!others.contains(o)) others.add(o); } }
+                    if (hit != c.inverted) { if (kept == null) kept = new ArrayList<GameData.Inst>(4); kept.add(x); } }
+                t.solAll = false; t.sol = kept != null ? kept : Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t);
+                if (!c.inverted) { ot.solAll = false; ot.sol = others != null ? others : Engine.EMPTY_SOL; if (ot.container != null) e.syncContainer(ot); }
+                return kept != null; }
         }
     }
 
@@ -252,7 +261,7 @@ public final class Lib {
             case "system.cnds.CompareBetween": return n(a[0]) >= n(a[1]) && n(a[0]) <= n(a[2]);
             case "system.cnds.PickAll": {
                 GameData.Type pt = e.data.types.get(i(a[0]));
-                pt.solAll = true; pt.sol = new ArrayList<GameData.Inst>();
+                pt.solAll = true; pt.sol = Engine.EMPTY_SOL;
                 if (pt.container != null) e.syncContainer(pt);
                 return liveCount(pt) > 0; }
             case "system.cnds.Every": {
