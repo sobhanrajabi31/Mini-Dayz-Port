@@ -10,20 +10,16 @@ Versioning scheme:
 
 ## [1.2.9] - 2026-12-11
 
-### Changed
-- **Full Android 7–16 (API 21–36) Toolchain & 16KB Page-Size Compliance (`build.gradle`, `android/build.gradle`, `.github/workflows/build-apk.yml`):**
-  - Upgraded **LibGDX** from `1.12.1` to **`1.14.0`**, **Android Gradle Plugin (AGP)** from `8.2.2` to **`8.9.1`**, and CI **Gradle** from `8.5` to **`8.11.1`**.
-  - Updated `compileSdk` and `targetSdk` from `34` (Android 14) to **`36` (Android 16)** while preserving `minSdk 21` (Android 5.0+, full Android 7–16 compatibility).
-  - Enabled uncompressed 16KB-page-aligned native packaging (`packaging.jniLibs.useLegacyPackaging = false`), clean extraction of fresh `.so` binaries in `copyAndroidNatives`, automatic SDK 36 license acceptance, and automated `readelf -l` 16KB ELF LOAD alignment verification in CI.
+### Toolchain & Packaging
+- **SDK & Build:** `compileSdk`/`targetSdk` `34` -> `36` (`minSdk 21`), LibGDX `1.12.1` -> `1.14.0`, AGP `8.2.2` -> `8.9.1`, CI Gradle `8.5` -> `8.11.1`, `android.useAndroidX=true` (`build.gradle`, `android/build.gradle`, `gradle.properties`, `build-apk.yml`).
+- **16KB Native Alignment:** Set `jniLibs.useLegacyPackaging = false`, clean stale `.so` files in `copyAndroidNatives`, auto-accept SDK 36 licenses, and check 64-bit `.so` `LOAD` alignment via `readelf -l` in CI.
 
-### Added
-- **Modern Edge-to-Edge, Display Cutout & Predictive Back (`AndroidLauncher.java`, `AndroidManifest.xml`, `MiniDayZGame.java`):**
-  - Added API-isolated `WindowInsetsController` edge-to-edge immersive fullscreen on Android 11–16 (API 30–36) with sticky immersive fallback on Android 7–10 (API 21–29), re-applied automatically on `onWindowFocusChanged`, plus full-bleed Display Cutout (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` / `ALWAYS`) support on Android 9–16 so punch-holes and notches never leave black bars.
-  - Added Android 13–16 **Predictive Back** routing (`android:enableOnBackInvokedCallback="true"` + API-isolated `OnBackInvokedCallback` -> debounced `MiniDayZGame.handleSystemBack()`) so system Back gestures route safely to `Engine.backButton()` without double-firing or unexpectedly closing the game.
-  - Hardened `AndroidManifest.xml` (`android:resizeableActivity="true"`, `<uses-feature android:glEsVersion="0x00020000"/>`, expanded `configChanges` including `density|uiMode|layoutDirection|fontScale|touchscreen`) and guarded `MiniDayZGame.resize()`/`render()` against zero-size multi-window/foldable transitions on Android 12–16.
-- **Android 7–16 AudioFocus & Atomic Save Resilience (`AndroidAudio.java`, `AndroidLauncher.java`):**
-  - Implemented API-isolated `AudioFocusRequest` (Android 8–16) and legacy `requestAudioFocus` (Android 5–7) in `AndroidAudio`, with automatic audio ducking/muting on incoming calls or notifications, `MediaPlayer.setAudioAttributes(USAGE_GAME)`, and `SoundPool.autoPause()`/`autoResume()` on background transitions.
-  - Hardened `stateStore.put()` with per-slot `.tmp` files, `try/finally` stream closing, and safe replace fallback across legacy and modern Android filesystems.
+### Android 7–16 Runtime
+- **Display & Fullscreen (`AndroidLauncher.java`):** `WindowInsetsController` edge-to-edge immersive mode on API 30–36 + `IMMERSIVE_STICKY` fallback on API 21–29 (re-applied on `onWindowFocusChanged`); Display Cutout `SHORT_EDGES` (API 28–29) / `ALWAYS` (API 30+), isolated with `@TargetApi`.
+- **Predictive Back (`AndroidLauncher.java`, `AndroidManifest.xml`, `MiniDayZGame.java`):** Enabled `enableOnBackInvokedCallback="true"` and routed API 33+ `OnBackInvokedCallback` to debounced `handleSystemBack()` (`120ms`) -> `Engine.backButton()`.
+- **Multi-Window & Manifest (`AndroidManifest.xml`, `MiniDayZGame.java`):** Added `resizeableActivity="true"`, `glEsVersion="0x00020000"`, `density|uiMode|layoutDirection|fontScale|touchscreen` to `configChanges`, and zero-size guards in `resize()`/`render()`.
+- **AudioFocus (`AndroidAudio.java`):** Added `@TargetApi(26)` `AudioFocusRequest` (API 26+) and legacy `requestAudioFocus` (API 21–25) with call/notification ducking & mute, `USAGE_GAME` on `MediaPlayer`, and `SoundPool.autoPause()`/`autoResume()`.
+- **Save Writes (`AndroidLauncher.java`):** Per-slot `.tmp` files with `try/finally` close and delete-then-rename / direct-write fallback in `stateStore.put()`.
 
 ---
 

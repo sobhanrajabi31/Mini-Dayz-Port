@@ -100,8 +100,7 @@ jobs:
 
           if [ "$PRERELEASE" = "true" ]; then
             {
-              echo "> **Test Pre-Release** built from branch \`${BRANCH}\` (\`$(git rev-parse --short HEAD)\`)."
-              echo "> Once verified on device, this branch will be merged into \`main\` and promoted to stable release \`v${VERSION}\`."
+              echo "> **Test Pre-Release** · Branch: \`${BRANCH}\` · Commit: \`$(git rev-parse --short HEAD)\`"
               echo ""
             } > dist/release_notes.md
           else
