@@ -1,6 +1,6 @@
 # Mini DAYZ — Native Android Java Port (LibGDX)
 
-> **Current Version:** `Port v1.2.9` · [CHANGELOG.md](CHANGELOG.md)
+> **Current Version:** `Port v1.2.10` · [CHANGELOG.md](CHANGELOG.md)
 
 ## Overview
 
@@ -27,7 +27,7 @@ The original Android release of **Mini DAYZ (v1.4.1)** ran as an HTML5/Construct
 - **`1.2.x`** *(Current)* — Audio, UI/HUD, `SpriteFont2`, particles, vehicles, night FBO, Android 7–16, WebGL shaders, Save/Load v4, Special Game Modes.
 - **`2.0.0+`** *(Planned)* — New features, mechanics, and Windows PC build (mouse & keyboard).
 
-Active version (`Port v1.2.9`) is synced across `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+Active version (`Port v1.2.10`) is synced across `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -43,7 +43,8 @@ Active version (`Port v1.2.9`) is synced across `Engine.PORT_VERSION`, `android/
 │   ├── Engine.java                       # Event-sheet VM, SOL/containers, save/load, tick loop
 │   ├── Lib.java                          # C2 plugins & behaviors (LOS, Turret, Bullet, EightDir, Car, Pin, Particles)
 │   ├── EventModel.java / GameData.java   # Event sheets & data.js model loader
-│   ├── LayoutRenderer.java / LibGdxGfx.java  # Parallax/zoom renderer, FBO & GL blend modes
+│   ├── LayoutRenderer.java / LibGdxGfx.java  # Parallax/zoom renderer, dynamic PixmapPacker atlases, FBO & blend modes
+│   ├── BenchmarkRunner.java              # 15s 3-phase CPU/GPU/FBO Main Menu benchmark & results overlay
 │   ├── LibGdxAudio.java / AudioOut.java  # Positional & tagged audio interfaces
 │   ├── MiniDayZGame.java / PlatformBridge.java # LibGDX ApplicationAdapter & platform bridge
 │   ├── Tilemap.java / TextLayout.java    # Tilemap RLE/polygons & text wrapping
@@ -93,7 +94,7 @@ Output APK: `android/build/outputs/apk/release/android-release.apk`
 - [x] **Stage 7 (`1.2.9`):** Android 7–16 compatibility (`LibGDX 1.14.0`, `AGP 8.9.1`, `SDK 36`, 16KB libs, cutout/insets, Predictive Back, `AudioFocus`)
 - [x] **Stage 8 (Priority 1):** Project skill `concise-release-docs` (`.agents/skills/concise-release-docs/SKILL.md`)
 - [x] **Stage 9 (Priority 2):** Rewrite `CHANGELOG.md`, `README.md`, git tags & GitHub Release notes via `concise-release-docs`
-- [ ] **Stage 10 (`1.2.10`):** Main Menu Benchmark Mode & Deep Performance Optimization — Repeatable CPU/GPU stress benchmark with score/telemetry readout & renderer/VM optimization targeting 60 FPS on entry-level devices
+- [x] **Stage 10 (`1.2.10`):** Main Menu Benchmark Mode, dynamic `PixmapPacker` sprite/text atlases, event-sheet VM & solid-grid optimization, Main Menu vertical centering & building bottom-edge depth fix
 - [ ] **Stage 11 (`1.2.11`):** WebGL shader effects (`Grayscale`, `Hit_effect`, `AdjustHSL`, `Outline`, `Tint`/`SetColor`, `Overlay`)
 - [ ] **Stage 12 (`1.2.12`):** Stability, Save/Load v4 (particles/effects) & Special Game Modes (`List`)
 - [ ] **Stage 13+ (`2.0.0+`):** Custom features & Windows PC cross-platform build (mouse & keyboard)

@@ -37,4 +37,9 @@ public interface Gfx {
     double measure(String s);
     /** Draws a string with its baseline at y. */
     void drawText(String s, double x, double baselineY, double alpha);
+
+    /** Draws a solid axis-aligned rectangle in current layer coordinates (optional UI helper for overlays/benchmark). */
+    default void fillRect(double x, double y, double w, double h, int argb) { }
+    /** Number of GPU draw calls / SpriteBatch flushes submitted during the current frame (optional telemetry). */
+    default int lastDrawCalls() { return 0; }
 }

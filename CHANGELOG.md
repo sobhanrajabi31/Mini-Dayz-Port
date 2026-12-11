@@ -5,6 +5,22 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
+## [1.2.10] - 2026-12-11
+
+### Performance
+- **Dynamic Runtime Sprite & Text Atlases (`LibGdxGfx.java`, `LayoutRenderer.java`):** Packed sprites `<= 384x384` (including `SpriteFont2`, `NinePatch`, `Particles`, and `#hue` sheets) into shared `1024x1024` `Nearest` `PixmapPacker` pages (`2px` duplicate border, up to 6 pages) and rasterized text into a shared `1024x1024` `Linear` text atlas (up to 2 pages), pausing `SpriteBatch` on first-load uploads to collapse draw-call flushes (`Batches`) and cut GPU overhead on entry-level GPUs; cached `in.afr` in `LayoutRenderer.drawInst()` to skip per-sprite animation map lookups.
+- **Event-Sheet VM & Spatial Solid Grid (`Engine.java`, `Lib.java`, `EventModel.java`, `GameData.java`):** Removed unconditional per-tick `markSolidGridDirty()` in `Lib.updateBehaviors()` (now triggered only when a solid is created/destroyed/moved/toggled, eliminating 60Hz full-island grid rebuilds); indexed group states via `boolean[] groupActive` (`Event.groupId`/`Cnd.groupId`); pre-filtered `Sheet.runnableTop`; lazily pushed SOL snapshots in `runBlock()` only after leading pure System conditions pass (`IsGroupActive`, `CompareVar`, `Every`, `TriggerOnce`, `Compare`, `Else`); added `OnTimer` empty-map fast-out, no-op `SetEffectParam`/`SetEffectEnabled` skip for non-`SpriteFont2` types, sqrt-free AABB broadphase in `Lib.overlaps()`, early-exit `updatePins()`, O(1) `Type` flags (`isSolid`/`hasDrag`/`isDepthObstacle`/`treeIdx`), and cached layout layer refs.
+
+### Added
+- **Main Menu Benchmark Stress Mode (`BenchmarkRunner.java`, `Engine.java`, `MiniDayZGame.java`, `Gfx.java`, `LibGdxGfx.java`):** Added native `Benchmark` button (`BTN_BENCHMARK = 9902`) to the Main Menu launching a deterministic 15-second 3-phase stress test (Phase 1: 96 AI agents + 192 LOS raycasts + 48 obstacles; Phase 2: pixel-art tilemap + 80 trees + 18 houses + 96 agents + 320 particles; Phase 3: full-screen RGBA8888 `night` FBO with 14 moving `Destination-Out` lights), reporting a composite Score & Grade (`S–D`), Avg / 1% Low / Min FPS, per-phase Tick/Draw ms & Batches, Peak RAM, and resolution/scale with `Re-run` and `Main Menu` buttons.
+
+### Fixed
+- **Main Menu & Sub-Menu Vertical Centering (`Engine.java`):** Added `centerMenuScreen()` in `syncMenuUi()` to vertically center `[t404 logo + gap + active t623 button stack]` (with paired `t408` labels and `t745`/`t851` unlock badges) inside `[10 .. viewH - 48]` above the copyright footer across Main Menu, New Game, Difficulty, Unlocks, Options, Language, and Controls/Stick, normalizing button pitch so 5–6 button menus never overlap the bottom bar.
+- **Building Bottom-Edge Occluding Player (`Engine.java`):** Sorted nearby outdoor `FAM_t928` building roofs and their `t340` doors every tick in `syncObstacleDepth()` using player feet (`t184.y >= IP2 - 3px`) instead of `House_transparenting`'s `Every(0.1)` torso (`t172.y`) check, preventing house facades and front doors from drawing over the player when pressing or running against bottom exterior walls while preserving north-side roof x-ray transparency.
+- **Dawn/Dusk AI Vision Hot-Path Consistency (`Engine.java`, `Lib.java`):** Applied the `isAiVisionDayMode` (`t231` `< 50%` opacity) stealth override inside `Engine.runCnd()`'s `CompareVar` (`c.hot == 1`) fast path as well as `Lib.cnd()`.
+
+---
+
 ## [1.2.9] - 2026-12-11
 
 ### Toolchain & Packaging

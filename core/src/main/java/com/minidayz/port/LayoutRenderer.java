@@ -152,7 +152,17 @@ public final class LayoutRenderer {
         switch (t.plugin) {
             case GameData.P_SPRITE: {
                 if (!in.visible) { skippedInvisible++; return; }
-                java.util.List<GameData.Frame> frames = in.anim != null && t.anims.containsKey(in.anim) ? t.anims.get(in.anim) : t.firstAnim;
+                java.util.List<GameData.Frame> frames;
+                if (in.anim != null) {
+                    if (in.acache == in.anim && in.afr != null) frames = in.afr;
+                    else {
+                        frames = t.anims.get(in.anim);
+                        if (frames != null) { in.acache = in.anim; in.afr = frames; in.aap = t.animProps.get(in.anim); }
+                        else frames = t.firstAnim;
+                    }
+                } else {
+                    frames = t.firstAnim;
+                }
                 if (frames == null || frames.isEmpty()) return;
                 GameData.Frame f = frames.get(Math.max(0, Math.min(in.frame, frames.size() - 1)));
                 g.sprite(f.file, f.ox, f.oy, f.w, f.h, in.x, in.y, in.w, in.h, in.hx, in.hy, in.angle, alpha);
