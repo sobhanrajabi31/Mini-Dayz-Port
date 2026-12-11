@@ -1,0 +1,67 @@
+name: Sync GitHub Release Notes from CHANGELOG
+
+on:
+  push:
+    branches: [ main, master, 'stage/**' ]
+    paths:
+      - 'CHANGELOG.md'
+      - '.github/workflows/sync-release-notes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync-releases:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Update published GitHub Release descriptions from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/relnotes
+          TAGS=$(gh release list --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName')
+          for TAG in $TAGS; do
+            VER="${TAG#v}"
+            OUT="/tmp/relnotes/${TAG}.md"
+            awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > "$OUT"
+
+            if ! grep -q "^## \\[" "$OUT"; then
+              echo "Skipping $TAG (no matching section in CHANGELOG.md)"
+              continue
+            fi
+
+            # Trim trailing horizontal rules/blank lines before adding APK footer
+            sed -i -e :a -e '/^\s*$/{$d;N;ba' -e '}' -e '/^---$/{$d;N;ba' -e '}' "$OUT" || true
+
+            APK_NAME=$(gh release view "$TAG" --json assets --jq '.assets[0].name // ""' || true)
+            if [ -n "$APK_NAME" ]; then
+              printf '\n---\n**APK:** `%s`\n' "$APK_NAME" >> "$OUT"
+            fi
+
+            echo "Updating release notes for $TAG..."
+            gh release edit "$TAG" --notes-file "$OUT"
+          done
+
+      - name: Cleanup old sync workflow runs
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CURRENT_RUN_ID="${{ github.run_id }}"
+          WORKFLOW_ID=$(gh api "repos/${{ github.repository }}/actions/runs/${CURRENT_RUN_ID}" --jq '.workflow_id')
+          gh api --paginate "repos/${{ github.repository }}/actions/workflows/${WORKFLOW_ID}/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.id != ${CURRENT_RUN_ID} and .status == \"completed\") | .id" \
+            | while read -r RUN_ID; do
+                [ -z "$RUN_ID" ] && continue
+                gh api -X DELETE "repos/${{ github.repository }}/actions/runs/${RUN_ID}" || true
+              done

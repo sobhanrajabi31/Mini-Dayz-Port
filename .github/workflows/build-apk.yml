@@ -120,9 +120,8 @@ jobs:
               echo "**Commit:** $(git log -1 --pretty='%s (%h)')"
             } >> dist/release_notes.md
           fi
-          echo "" >> dist/release_notes.md
-          echo "---" >> dist/release_notes.md
-          echo "**APK File:** \`${{ steps.meta.outputs.apk_name }}\`" >> dist/release_notes.md
+          sed -i -e :a -e '/^\s*$/{$d;N;ba' -e '}' -e '/^---$/{$d;N;ba' -e '}' dist/release_notes.md || true
+          printf '\n---\n**APK:** `%s`\n' "${{ steps.meta.outputs.apk_name }}" >> dist/release_notes.md
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
@@ -146,7 +145,7 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists; updating tag, notes, and APK asset..."
-            git tag -f "$TAG" "$GITHUB_SHA"
+            git tag -a -f "$TAG" "$GITHUB_SHA" -m "$TITLE"
             git push origin "refs/tags/$TAG" --force
             gh release upload "$TAG" "$APK_PATH" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file dist/release_notes.md
