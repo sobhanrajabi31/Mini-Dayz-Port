@@ -1,8 +1,10 @@
 # Mini DAYZ — Native Android Java Port (LibGDX)
 
-Native **Java + LibGDX (OpenGL ES)** Android port of **Mini DAYZ (v1.4.1)** running the original Construct 2 game data (`data.js` + assets) directly without WebView or Cordova.
-
 > **Current Version:** `Port v1.2.9` · [CHANGELOG.md](CHANGELOG.md)
+
+## Overview
+
+The original Android release of **Mini DAYZ (v1.4.1)** ran as an HTML5/Construct 2 app inside Cordova/WebView, which breaks and underperforms on newer Android versions. This port replaces the JavaScript/WebView layer with a native **Java + LibGDX (OpenGL ES)** runtime while loading the original game data (`data.js`, event sheets, sprites, tilemaps, audio, and localizations) directly.
 
 ---
 
@@ -10,7 +12,7 @@ Native **Java + LibGDX (OpenGL ES)** Android port of **Mini DAYZ (v1.4.1)** runn
 
 | Area | Details |
 | :--- | :--- |
-| **Engine & Render** | Native Java event-sheet VM (`Engine`, `EventModel`, `Lib`) + LibGDX `1.14.0` OpenGL ES renderer, FBO night lighting (`Destination-Out`), `SpriteFont2`, `Particles`, 160px spatial hash grid |
+| **Engine & Render** | Native Java event-sheet VM (`Engine`, `EventModel`, `Lib`: families, containers, SOL, nested function stacks) + LibGDX `1.14.0` OpenGL ES renderer, FBO night lighting (`Destination-Out`), `SpriteFont2`, `Particles`, 160px spatial hash grid |
 | **Android Support** | `minSdk 21` / `compileSdk 36` / `targetSdk 36` (Android 7–16), 16KB page-size `.so` alignment, Edge-to-Edge + Display Cutout, Predictive Back, `AudioFocus` |
 | **Gameplay Parity** | Procedural islands, inventory drag-and-drop, vehicles, campfires, weather, day/night cycle, `LOS` raycasting, `Turret` quadratic aim, `Bullet` solid bounce, floating joystick & tap movement |
 | **Audio & Saves** | `AndroidAudio` (`SoundPool` + `MediaPlayer`, 3D attenuation + stereo panning), GZIP binary Save/Load (`v3`, backward-compatible with `v1`/`v2`), 8 localizations (`EN/RU/DE/ES/FR/IT/CZ/PT`) |
@@ -100,4 +102,4 @@ Output APK: `android/build/outputs/apk/release/android-release.apk`
 ## Credits & Legal
 
 - **Mini DAYZ** is created and owned by **Bohemia Interactive**. Original assets and data belong to their copyright holders.
-- Unofficial, non-commercial technical port for preservation and modern Android compatibility.
+- Unofficial, non-commercial technical port for preservation and Android 7–16 compatibility.
