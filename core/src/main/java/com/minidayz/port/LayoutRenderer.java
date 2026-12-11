@@ -15,14 +15,56 @@ public final class LayoutRenderer {
         g.beginFrame(screenWpx, screenHpx, unit);
         double ox = d.designW / 2.0, oy = d.designH / 2.0;      // Construct 2 parallax origin
         for (GameData.Layer ly : layout.layers) {
-            if (!ly.visible) continue;
+            if (!ly.visible || ly.opacity <= 0.003) continue;
             double cx = (scrollX - ox) * ly.parallaxX + ox;      // layer centre in layer coordinates
             double cy = (scrollY - oy) * ly.parallaxY + oy;
             double s = ((layoutScale - 1) * ly.zoomRate + 1) * (ly.scale > 0 ? ly.scale : 1);      // layers with zoom rate 0 (UI) ignore the zoom; layer scale = SetLayerScale
-            g.pushLayer(cx, cy, s);
             double hw = screenWpx / unit / s / 2, hh = screenHpx / unit / s / 2;
-            for (GameData.Inst in : ly.insts) drawInst(in, ly, g, cx - hw, cy - hh, cx + hw, cy + hh);
-            g.popLayer();
+            double vl = cx - hw, vt = cy - hh, vr = cx + hw, vb = cy + hh;
+
+            boolean anyDrawable = false;
+            boolean hasOnScreenDstMask = false;
+            for (int k = 0, n = ly.insts.size(); k < n; k++) {
+                GameData.Inst in = ly.insts.get(k);
+                if (!in.visible || in.opacity <= 0.003) continue;
+                if (in.type.plugin != GameData.P_TILEMAP && in.type.plugin != GameData.P_PARTICLES) {
+                    double r = Math.abs(in.w) + Math.abs(in.h);
+                    if (in.x + r < vl || in.x - r > vr || in.y + r < vt || in.y - r > vb) continue;
+                }
+                anyDrawable = true;
+                int bm = in.blendMode;
+                if (bm == Gfx.BLEND_DEST_OUT || bm == Gfx.BLEND_DEST_IN
+                        || bm == Gfx.BLEND_SRC_IN || bm == Gfx.BLEND_SRC_OUT
+                        || bm == Gfx.BLEND_SRC_ATOP || bm == Gfx.BLEND_DEST_ATOP) {
+                    hasOnScreenDstMask = true;
+                }
+            }
+            if (!anyDrawable) continue;
+
+            boolean wantFbo = ly.forceOwnTexture || hasOnScreenDstMask;
+            boolean usingFbo = false;
+            if (wantFbo) {
+                usingFbo = g.beginLayerTexture(cx, cy, s);
+            } else {
+                g.pushLayer(cx, cy, s);
+            }
+            double layerAlphaMul = usingFbo ? 1.0 : ly.opacity;
+            int activeBlend = Gfx.BLEND_NORMAL;
+            for (int k = 0, n = ly.insts.size(); k < n; k++) {
+                GameData.Inst in = ly.insts.get(k);
+                if (!usingFbo && (in.blendMode == Gfx.BLEND_DEST_OUT || in.blendMode == Gfx.BLEND_DEST_IN)) continue;
+                if (in.blendMode != activeBlend) {
+                    g.setBlendMode(in.blendMode);
+                    activeBlend = in.blendMode;
+                }
+                drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
+            }
+            if (activeBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
+            if (usingFbo) {
+                g.endLayerTexture(ly.opacity);
+            } else {
+                g.popLayer();
+            }
         }
     }
 
@@ -71,8 +113,8 @@ public final class LayoutRenderer {
         g.sprite(tex, sx, sy, sw, sh, x, y, w, h, 0, 0, 0, alpha);
     }
 
-    private void drawInst(GameData.Inst in, GameData.Layer ly, Gfx g, double vl, double vt, double vr, double vb) {
-        GameData.Type t = in.type; double alpha = in.opacity * ly.opacity;
+    private void drawInst(GameData.Inst in, double layerAlphaMul, Gfx g, double vl, double vt, double vr, double vb) {
+        GameData.Type t = in.type; double alpha = in.opacity * layerAlphaMul;
         double left = in.x - in.hx * in.w, top = in.y - in.hy * in.h;
         if (t.plugin != GameData.P_TILEMAP && t.plugin != GameData.P_PARTICLES) { // cheap rejection before any drawing / text wrapping work
             if (alpha <= 0.003) return;

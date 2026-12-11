@@ -8,6 +8,21 @@ Versioning scheme:
 
 ---
 
+## [1.2.8] - 2026-12-09
+
+### Added
+- **Authentic Night Lighting & Off-Screen Layer Textures (`GameData.java`, `Lib.java`, `Gfx.java`, `LayoutRenderer.java`, `LibGdxGfx.java`, `Engine.java`):**
+  - Parsed Construct 2 per-instance blend modes (`wm[10]` -> `Inst.blendMode`) and per-layer `forceOwnTexture` (`ym[9]` -> `Layer.forceOwnTexture`), and implemented `system.acts.SetLayerForceOwnTexture` plus `SetEffect` blend-mode switching across world plugins and particles.
+  - Added hardware-accelerated RGBA8888 off-screen `FrameBuffer` rendering (`beginLayerTexture` / `endLayerTexture`) and full Construct 2 OpenGL ES blend modes (`Normal`, `Additive`, `Copy`, `Destination-Over`, `Source-In`, `Destination-In`, `Source-Out`, `Destination-Out`, `Source-Atop`, `Destination-Atop`) using exact premultiplied-alpha FBO accumulation (`glBlendFuncSeparate`) and premultiplied screen compositing (`GL_ONE, GL_ONE_MINUS_SRC_ALPHA`).
+  - Restores smooth, halo-free `Destination-Out` light cutouts carving through the `night` darkness overlay (`t231`) for flashlights, headlamps, campfires, flares, player ambient glow (`t252`), gunshot/explosion muzzle flashes (`t254`), military/radio light towers (`t657`), and UAZ/Volga headlights (`t822`), with automatic FBO activation whenever any destination-mask light is on-screen (including seamlessly after loading night saves).
+- **Ultra-Wide Viewport Night & NVG Coverage (`Engine.java`):** Added `syncNightOverlayBounds()` so active night darkness (`t231`) and Night Vision Goggles (`t701`) overlays always cover the full screen width/height on ultra-wide Android displays with `t231` locked at the bottom of layer `night`.
+
+### Fixed
+- **Zombie & NPC Night Vision in OR-Blocks & Dawn/Dusk Brightness Threshold (`Engine.java`, `Lib.java`):** Implemented Construct 2's `sol.else_instances` fallback for `System` conditions and empty-union actions inside OR-blocks (`runBlock`). Previously, when the player stood in the dark (`t915 IsOverlapping t929` returned `false` and emptied `t915.sol`), the sibling OR-branch `distance(zombie, t915) <= 175` read `(0, 0)` and always failed, leaving zombies completely blind to players walking right next to them at night. Zombies and NPCs now properly detect nearby players (`<= 175px`) in the dark, lit players (`t929`) from full LOS range, and automatically regain full daytime vision whenever night darkness (`t231` opacity) is below `50%` during early dusk and dawn (while keeping the original `00:00`–`06:00` day/night schedule intact).
+- **Zero-Delay Map/Notebook Pad Open & Close Audio (`Engine.java`, `Lib.java`, `AndroidAudio.java`):** Eliminated the ~200-300ms lag between tapping the Map Pad button (`t622`) and hearing `pad_open` by collapsing the two redundant `0.1s` open waits to a single-tick yield, triggering `pad_open` synchronously on `padReady` (open) and at `0ms` on `padClosing` (close) instead of inside delayed `Draw_pad`/`Clear_pad`, and preloading `pad_open`, `pad_page`, `geardrop1`, and `geardrop2` in `SoundPool` at startup.
+
+---
+
 ## [1.2.7] - 2026-12-08
 
 ### Added

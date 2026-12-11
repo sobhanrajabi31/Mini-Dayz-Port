@@ -164,7 +164,7 @@ public final class GameData {
     public static final class Inst implements Cloneable {
         public Type type; public int uid;
         public double x, y, w, h, angle, opacity, hx, hy;
-        public boolean visible = true, collisionsEnabled = true; public String anim; public int frame;
+        public boolean visible = true, collisionsEnabled = true; public String anim; public int frame, blendMode;
         // ---- engine (phase 3) ----
         public Object[] vars = new Object[0]; public Layer layer; public boolean dead; public List<Object> props;
         public Object textCache;                                          // TextLayout cache (never copied)
@@ -189,14 +189,14 @@ public final class GameData {
         public int mL, mR, mT, mB;
     }
     public static final class Layer {
-        public String name; public boolean visible; public double opacity, parallaxX, parallaxY, zoomRate; public double scale = 1;   // scale: SetLayerScale (the game scales its GUI layers on small screens)
+        public String name; public boolean visible, forceOwnTexture; public double opacity, parallaxX, parallaxY, zoomRate; public double scale = 1;   // scale: SetLayerScale (the game scales its GUI layers on small screens)
         public List<Inst> insts = new ArrayList<Inst>();
     }
     public static final class Layout {
         public String name, sheet; public int w, h; public List<Layer> layers = new ArrayList<Layer>(); public List<Inst> nonWorld = new ArrayList<Inst>();
         public Layout copy() {
             Layout l = new Layout(); l.name = name; l.sheet = sheet; l.w = w; l.h = h;
-            for (Layer y : layers) { Layer n = new Layer(); n.name = y.name; n.visible = y.visible; n.opacity = y.opacity; n.parallaxX = y.parallaxX; n.parallaxY = y.parallaxY; n.zoomRate = y.zoomRate; n.scale = y.scale;
+            for (Layer y : layers) { Layer n = new Layer(); n.name = y.name; n.visible = y.visible; n.forceOwnTexture = y.forceOwnTexture; n.opacity = y.opacity; n.parallaxX = y.parallaxX; n.parallaxY = y.parallaxY; n.zoomRate = y.zoomRate; n.scale = y.scale;
                 for (Inst i : y.insts) { Inst c = i.copy(); c.layer = n; n.insts.add(c); } l.layers.add(n); }
             for (Inst i : nonWorld) l.nonWorld.add(i.copy());
             return l;
@@ -280,7 +280,7 @@ public final class GameData {
             for (Object yo : (List<Object>) lm.get(6)) {
                 List<Object> ym = (List<Object>) yo;
                 Layer ly = new Layer();
-                ly.name = (String) ym.get(0); ly.visible = Boolean.TRUE.equals(ym.get(3));
+                ly.name = (String) ym.get(0); ly.visible = Boolean.TRUE.equals(ym.get(3)); ly.forceOwnTexture = ym.size() > 9 && Boolean.TRUE.equals(ym.get(9));
                 ly.parallaxX = n(ym.get(6)); ly.parallaxY = n(ym.get(7)); ly.opacity = n(ym.get(8)); ly.zoomRate = n(ym.get(11));
                 for (Object io : (List<Object>) ym.get(14)) {
                     List<Object> im = (List<Object>) io;
@@ -293,6 +293,7 @@ public final class GameData {
                             for (int k = 0; k < arr.length; k++) arr[k] = bp.get(k) instanceof Double ? (Double) bp.get(k) : bp.get(k) instanceof Boolean ? (((Boolean) bp.get(k)) ? 1 : 0) : 0; if (!in.beh.containsKey(in.type.behAll.get(bi))) in.beh.put(in.type.behAll.get(bi), arr); } }
                     in.x = n(wm.get(0)); in.y = n(wm.get(1)); in.w = n(wm.get(3)); in.h = n(wm.get(4));
                     in.angle = n(wm.get(6)); in.opacity = n(wm.get(7)); in.hx = n(wm.get(8)); in.hy = n(wm.get(9));
+                    in.blendMode = wm.size() > 10 ? i(wm.get(10)) : 0;
                     List<Object> pr = (im.size() > 5 && im.get(5) instanceof List) ? (List<Object>) im.get(5) : null;
                     if (pr != null) switch (in.type.plugin) {
                         case P_SPRITE:   // [invisible, animation, frame, collisions]

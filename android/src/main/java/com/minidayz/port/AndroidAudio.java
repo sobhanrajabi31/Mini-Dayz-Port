@@ -55,6 +55,23 @@ final class AndroidAudio implements AudioOut {
                 }
             }
         });
+        preloadUiSounds("pad_open", "pad_page", "geardrop1", "geardrop2");
+    }
+
+    /** Warms frequently used short UI sounds into SoundPool at startup so the first tap has zero decode latency. */
+    private void preloadUiSounds(String... names) {
+        for (int k = 0; k < names.length; k++) {
+            String name = names[k];
+            if (soundIds.containsKey(name) || missing.containsKey(name)) continue;
+            try {
+                AssetFileDescriptor fd = assets.openFd("media/" + name + ".ogg");
+                if (fd.getLength() < LONG_FILE) {
+                    soundIds.put(name, pool.load(fd, 1));
+                    duration(name);
+                }
+                fd.close();
+            } catch (Exception ignored) { }
+        }
     }
 
     private long duration(String name) {

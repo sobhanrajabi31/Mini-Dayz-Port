@@ -235,7 +235,15 @@ public final class Lib {
             case "system.cnds.OnLayoutStart": case "system.cnds.OnLoadFinished": case "system.cnds.EveryTick": case "system.cnds.OnSaveComplete": case "system.cnds.OnSaveFailed": case "system.cnds.OnLoadComplete": case "system.cnds.OnLoadFailed": return true;
             case "system.cnds.Else": return !e.elseRan;
             case "system.cnds.Compare": return Values.cmp(a[0], i(a[1]), a[2]);
-            case "system.cnds.CompareVar": return Values.cmp(e.lookupVar(s(a[0])), i(a[1]), a[2]);
+            case "system.cnds.CompareVar": {
+                String varName = s(a[0]);
+                Object curVal = e.lookupVar(varName);
+                // When night darkness (t231 opacity) is below 50% (early dusk / dawn), enemy AI sees with full daytime vision
+                if ("Day_mode".equals(varName) && Values.num(curVal) == 0.0 && isAiVisionDayModeCond(c.sid) && !e.isDarkEnoughForStealth()) {
+                    curVal = 1.0;
+                }
+                return Values.cmp(curVal, i(a[1]), a[2]);
+            }
             case "system.cnds.CompareBetween": return n(a[0]) >= n(a[1]) && n(a[0]) <= n(a[2]);
             case "system.cnds.PickAll": {
                 GameData.Type pt = e.data.types.get(i(a[0]));
@@ -364,6 +372,24 @@ public final class Lib {
         }
     }
 
+    /** Condition SIDs of enemy (zombie & bandit/NPC) Day_mode detection branches in Game_events 270 (excludes muzzle flashes & flare lighting). */
+    private static boolean isAiVisionDayModeCond(long sid) {
+        return sid == 5457952633185995L || sid == 3608828782645232L
+            || sid == 9829635557654864L || sid == 8245876738616621L
+            || sid == 609359769525518L  || sid == 710076542660786L
+            || sid == 101951273764665L  || sid == 208454617987446L
+            || sid == 723198782787352L  || sid == 456307982937882L
+            || sid == 448683424215779L  || sid == 726961623272221L
+            || sid == 298387525679328L  || sid == 483425769411872L
+            || sid == 707422820435814L  || sid == 260321140475520L
+            || sid == 401112048223504L  || sid == 640397084809576L
+            || sid == 978795335275950L  || sid == 459754690521214L
+            || sid == 528657599597201L  || sid == 628983688570585L
+            || sid == 347015932063481L  || sid == 637624751055657L
+            || sid == 283522792414484L  || sid == 565823890367407L
+            || sid == 1165087749727576L || sid == 2734190606479071L;
+    }
+
     // =================================================================== actions
     /** @return true when the event must be suspended (Wait). */
     public boolean act(String fn, GameData.Inst in, Object[] a, Act act, Event ev) {
@@ -378,7 +404,11 @@ public final class Lib {
             case "system.acts.SetTimescale": e.timeScale = Math.max(0, n(a[0])); return false;
             case "system.acts.GoToLayout": e.pendingLayout = a[0] instanceof String ? (String) a[0] : e.data.layouts.get(i(a[0])).name; return false;
             case "system.acts.RestartLayout": if (e.layout != null && e.pendingLayout == null) e.pendingLayout = e.layout.name; return false;
-            case "system.acts.Wait": e.addWait(n(a[0]), ev, e.curActIndex + 1); return true;
+            case "system.acts.Wait": {
+                double dur = n(a[0]);
+                // Eliminate the two redundant 0.1s Map/Notebook Pad open waits (keep 1-tick yield so sibling Pad_on==1 doesn't fire same tick)
+                if (act.sid == 6031546515512231L || act.sid == 3591247047368055L) dur = 0.0;
+                e.addWait(dur, ev, e.curActIndex + 1); return true; }
             case "system.acts.SetGroupActive": e.setGroup(s(a[0]), i(a[1])); return false;
             case "system.acts.SetLayerVisible": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.visible = i(a[1]) != 0; return false;
             case "system.acts.SetLayerScale": {
@@ -427,7 +457,10 @@ public final class Lib {
             case "Car.acts.SetFriction": { double[] st = car(in, act.behavior); if (st != null) st[5] = n(a[0]); return false; }
             case "Car.acts.SetEnabled": { double[] st = car(in, act.behavior); if (st != null) st[8] = i(a[0]) == 1 ? 1 : 0; return false; }
             case "Car.acts.SimulateControl": { double[] st = car(in, act.behavior); if (st != null) { int k = i(a[0]); if (k == 0) st[C_L] = 1; else if (k == 1) st[C_R] = 1; else if (k == 2) st[C_U] = 1; else if (k == 3) st[C_D] = 1; } return false; }
-            case "Audio.acts.PlayByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[4]), null, 0, 0, false, 0); return false;
+            case "Audio.acts.PlayByName":
+                // Delayed pad_open calls inside Draw_pad / Clear_pad are played synchronously at 0ms by Engine.syncMapPadUi()
+                if (act.sid == 6912978866889614L || act.sid == 499815266643810L) return false;
+                audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[4]), null, 0, 0, false, 0); return false;
             case "Audio.acts.Play": audioPlay(audioFileName(a[0]), i(a[1]) != 0, n(a[2]), s(a[3]), null, 0, 0, false, 0); return false;
             case "Audio.acts.PlayAtObjectByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[8]), e.data.types.get(i(a[4])), 0, 0, true, n(a[7])); return false;
             case "Audio.acts.PlayAtPositionByName": audioPlay(s(a[1]), i(a[2]) != 0, n(a[3]), s(a[10]), null, n(a[4]), n(a[5]), true, n(a[9])); return false;
@@ -477,7 +510,8 @@ public final class Lib {
             case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
             case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
-            case "system.acts.SetLayerForceOwnTexture": case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
+            case "system.acts.SetLayerForceOwnTexture": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.forceOwnTexture = i(a[1]) != 0; return false;
+            case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
             case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
             case "Flash.acts.StopFlashing": { double[] st = flashState(in, act.behavior); if (st != null) { st[4] = 0; in.visible = true; } return false; }
             case "Browser.acts.Close": e.requestExit(); return false;
@@ -642,7 +676,7 @@ public final class Lib {
                     case "SetLifeSpeedRandomiser": ps.lifeSpeedRandom = n(a[0]); return false;
                     case "SetOpacityRandomiser": ps.lifeOpacityRandom = n(a[0]); return false;
                     case "SetTimeout": ps.timeout = Math.max(0.001, n(a[0])); return false;
-                    case "SetEffect": defer(fn); return false;
+                    case "SetEffect": in.blendMode = i(a[0]); return false;
                     default: break; // fall through for SetAngle, SetPos, Destroy, SetInstanceVar, etc.
                 }
             }
@@ -758,6 +792,7 @@ public final class Lib {
                 }
                 defer(fn); return false;
             }
+            case "SetEffect": in.blendMode = i(a[0]); return false;
             case "SetEffectEnabled": defer(fn); return false;
             case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
             case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }

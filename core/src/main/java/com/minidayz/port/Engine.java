@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.7";
+    public static final String PORT_VERSION = "1.2.8";
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
@@ -317,7 +317,7 @@ public final class Engine {
         if (v3) lib.loadBehLists(in);
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
@@ -758,7 +758,7 @@ public final class Engine {
             }
         }
     }
-    private boolean padWasOpen, padReady, padPageLoaded;
+    private boolean padWasOpen, padReady, padPageLoaded, padCloseSoundPlayed;
     private double padAnim = 1.0, padCloseAnim = 0.0, padCurOffY = 0.0, padDimAlpha = 0.0;
     private GameData.Inst padDimInst;
     private static final int[] PAD_CHROME_TYPES = { 607, 430, 606, 428, 604, 605, 429, 752, 512, 624, 684, 700, 794, 869, 873, 874, 623, 408 };
@@ -816,16 +816,19 @@ public final class Engine {
             if (!padWasOpen) {
                 padWasOpen = true;
                 padReady = contentLoaded;
+                padCloseSoundPlayed = false;
                 padAnim = 0.0;
                 padCloseAnim = 0.0;
                 padCurOffY = 0.0;
                 invDimAlpha = 0.0; pauseDimAlpha = 0.0;
+                if (padReady) lib.playSimpleSound("pad_open", 0.0);
             }
             if (!padReady && contentLoaded) {
                 padReady = true;
                 padAnim = 0.0;
                 padCloseAnim = 0.0;
                 padCurOffY = 0.0;
+                lib.playSimpleSound("pad_open", 0.0);
             }
             boolean padClosing = padReady && Values.num(globals.get("Pad_switching")) != 0;
             double padOp;
@@ -836,6 +839,10 @@ public final class Engine {
                 pad.opacity = 0.0;
                 padDimAlpha = Math.min(0.45, padDimAlpha + stepDt * (0.45 / 0.20));
             } else if (padClosing) {
+                if (!padCloseSoundPlayed) {
+                    padCloseSoundPlayed = true;
+                    lib.playSimpleSound("pad_open", 0.0);
+                }
                 // Smoothly glide down & fade out the entire Pad (paper + minimap + markers + red X) during the 0.1s close window before Clear_pad destroys it
                 pad.visible = true;
                 padCloseAnim = Math.min(1.0, padCloseAnim + stepDt / 0.10);
@@ -949,6 +956,7 @@ public final class Engine {
                 padWasOpen = false;
                 padReady = false;
                 padPageLoaded = false;
+                padCloseSoundPlayed = false;
                 padAnim = 1.0;
                 padCloseAnim = 0.0;
                 padCurOffY = 0.0;
@@ -1460,6 +1468,56 @@ public final class Engine {
             lastDrivenCarUid = -1;
         }
     }
+    /** Returns true when the night darkness overlay (t231) is actively darkened to >= 50% opacity (or inside an underground bunker). */
+    public boolean isDarkEnoughForStealth() {
+        if (Values.num(globals.get("inBunker")) != 0.0) return true;
+        if (data.types.size() <= 231) return true;
+        List<GameData.Inst> nights = data.types.get(231).live;
+        for (int k = 0, n = nights.size(); k < n; k++) {
+            GameData.Inst o = nights.get(k);
+            if (!o.dead && o.visible && o.w > 10.0) {
+                return o.opacity >= 0.50;
+            }
+        }
+        return false;
+    }
+
+    /** Ensures active night darkness overlay (t231) and NVG tint overlay (t701) cover ultra-wide Android viewports
+     *  completely and keeps t231 at the bottom of layer 'night' so Destination-Out lights (t252/t254/t657/t822) always carve it cleanly. */
+    private void syncNightOverlayBounds() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        double baseW = Math.max(viewW, 100.0);
+        double baseH = Math.max(viewH, 100.0);
+        if (data.types.size() > 231) {
+            List<GameData.Inst> nights = data.types.get(231).live;
+            for (int k = 0, n = nights.size(); k < n; k++) {
+                GameData.Inst o = nights.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.w <= 10.0) continue;
+                double sc = (o.layer != null && o.layer.scale > 0.0) ? o.layer.scale : 1.0;
+                double minW = baseW / sc + 160.0;
+                double minH = baseH / sc + 160.0;
+                if (o.w < minW) o.w = minW;
+                if (o.h < minH) o.h = minH;
+                if (o.layer != null && o.layer.insts.size() > 1 && o.layer.insts.get(0) != o) {
+                    o.layer.insts.remove(o);
+                    o.layer.insts.add(0, o);
+                }
+            }
+        }
+        if (data.types.size() > 701) {
+            List<GameData.Inst> nvgs = data.types.get(701).live;
+            for (int k = 0, n = nvgs.size(); k < n; k++) {
+                GameData.Inst o = nvgs.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.w <= 100.0) continue;
+                double sc = (o.layer != null && o.layer.scale > 0.0) ? o.layer.scale : 1.0;
+                double minW = baseW / sc + 160.0;
+                double minH = baseH / sc + 160.0;
+                if (o.w < minW) o.w = minW;
+                if (o.h < minH) o.h = minH;
+            }
+        }
+    }
+
     /** Runs right after lib.updatePins(): anchors car hood smoke (t816) above the car body & rear tire dirt (t807) behind the wheels,
      *  and adds smooth sub-30-degree visual angle interpolation + engine/road suspension bounce to t805 (UAZ) and t813 (Volga). */
     private void syncVehicleVisuals() {
@@ -2450,7 +2508,7 @@ public final class Engine {
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
-        padWasOpen = false; padReady = false; padPageLoaded = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
+        padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
@@ -2547,6 +2605,7 @@ public final class Engine {
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, car bodies t805/t813, etc.) on the exact same frame they move
         syncVehicleVisuals();
+        syncNightOverlayBounds();
         if (pendingLayout != null) { String n = pendingLayout; pendingLayout = null; startLayout(n); }
         if (pendingSave != null) {                                              // System: Save / Load state run at the end of the tick, like the original runtime
             String slot = pendingSave; pendingSave = null; trace.add("SAVE " + slot + " tick " + tickCount + " layout " + layout.name + " level_loading=" + globals.get("level_loading") + " sav_checked=" + globals.get("sav_checked") + " t85=" + data.types.get(85).live.size() + " t736=" + data.types.get(736).live.size());
@@ -2665,7 +2724,23 @@ public final class Engine {
                 Map<GameData.Type, List<GameData.Inst>> union = new LinkedHashMap<GameData.Type, List<GameData.Inst>>(), rest = new LinkedHashMap<GameData.Type, List<GameData.Inst>>();
                 for (int i = 0; i < e.conds.size(); i++) {
                     Cnd c = e.conds.get(i); if (c.trigger > 0 && i != trigIndex) continue;
-                    if (c.objType < 0) { if (runCnd(e, c, i == trigIndex)) ok = true; continue; }
+                    if (c.objType < 0) {
+                        // Exact c2runtime.js eval_object_exp parity: System conditions inside an OR-block
+                        // fall back to sol.else_instances (rest) when an earlier OR branch emptied t.sol
+                        // (e.g. zombie night vision: `t915 IsOverlapping t929 OR distance(zombie, t915) <= 175`).
+                        List<GameData.Type> restored = null;
+                        for (Map.Entry<GameData.Type, List<GameData.Inst>> re : rest.entrySet()) {
+                            GameData.Type rt = re.getKey();
+                            if (!rt.solAll && rt.sol.isEmpty() && !re.getValue().isEmpty()) {
+                                rt.sol = new ArrayList<GameData.Inst>(re.getValue());
+                                if (restored == null) restored = new ArrayList<GameData.Type>();
+                                restored.add(rt);
+                            }
+                        }
+                        if (runCnd(e, c, i == trigIndex)) ok = true;
+                        if (restored != null) for (int rk = 0; rk < restored.size(); rk++) restored.get(rk).sol = new ArrayList<GameData.Inst>();
+                        continue;
+                    }
                     GameData.Type t = data.types.get(c.objType);
                     List<GameData.Inst> source;
                     if (!union.containsKey(t)) {
@@ -2682,7 +2757,17 @@ public final class Engine {
                     if (r) { for (GameData.Inst in : kept) if (!u.contains(in)) u.add(in); ok = true; }
                     rest.put(t, notKept);
                 }
-                for (Map.Entry<GameData.Type, List<GameData.Inst>> en : union.entrySet()) { GameData.Type t = en.getKey(); t.solAll = false; t.sol = en.getValue(); if (t.container != null) syncContainer(t); }
+                for (Map.Entry<GameData.Type, List<GameData.Inst>> en : union.entrySet()) {
+                    GameData.Type t = en.getKey();
+                    t.solAll = false;
+                    List<GameData.Inst> uList = en.getValue();
+                    if (uList.isEmpty() && ok) {
+                        List<GameData.Inst> fallback = rest.get(t);
+                        if (fallback != null && !fallback.isEmpty()) uList = fallback;
+                    }
+                    t.sol = uList;
+                    if (t.container != null) syncContainer(t);
+                }
             } else {
                 ok = true;
                 for (int i = 0; i < e.conds.size(); i++) {
