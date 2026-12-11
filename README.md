@@ -93,9 +93,10 @@ Output APK: `android/build/outputs/apk/release/android-release.apk`
 - [x] **Stage 7 (`1.2.9`):** Android 7–16 compatibility (`LibGDX 1.14.0`, `AGP 8.9.1`, `SDK 36`, 16KB libs, cutout/insets, Predictive Back, `AudioFocus`)
 - [x] **Stage 8 (Priority 1):** Project skill `concise-release-docs` (`.agents/skills/concise-release-docs/SKILL.md`)
 - [x] **Stage 9 (Priority 2):** Rewrite `CHANGELOG.md`, `README.md`, git tags & GitHub Release notes via `concise-release-docs`
-- [ ] **Stage 10 (`1.2.10`):** WebGL shader effects (`Grayscale`, `Hit_effect`, `AdjustHSL`, `Outline`, `Tint`/`SetColor`, `Overlay`)
-- [ ] **Stage 11 (`1.2.11`):** Stability, Save/Load v4 (particles/effects) & Special Game Modes (`List`)
-- [ ] **Stage 12+ (`2.0.0+`):** Custom features & Windows PC cross-platform build (mouse & keyboard)
+- [ ] **Stage 10 (`1.2.10`):** Main Menu Benchmark Mode & Deep Performance Optimization — Repeatable CPU/GPU stress benchmark with score/telemetry readout & renderer/VM optimization targeting 60 FPS on entry-level devices
+- [ ] **Stage 11 (`1.2.11`):** WebGL shader effects (`Grayscale`, `Hit_effect`, `AdjustHSL`, `Outline`, `Tint`/`SetColor`, `Overlay`)
+- [ ] **Stage 12 (`1.2.12`):** Stability, Save/Load v4 (particles/effects) & Special Game Modes (`List`)
+- [ ] **Stage 13+ (`2.0.0+`):** Custom features & Windows PC cross-platform build (mouse & keyboard)
 
 ---
 

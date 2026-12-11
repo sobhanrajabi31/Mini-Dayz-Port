@@ -1300,14 +1300,12 @@ public final class Engine {
         if (btn.vars == null || btn.vars.length == 0) btn.vars = new Object[]{ (double) BTN_SHOW_FPS };
         else btn.vars[0] = (double) BTN_SHOW_FPS;
 
-        double lx = lib.imagePoint(btn, 1.0, true), ly = lib.imagePoint(btn, 1.0, false);
-        GameData.Inst lbl = create(data.types.get(408), "menu_elements", lx, ly);
+        GameData.Inst lbl = create(data.types.get(408), "menu_elements", btn.x, btn.y - btn.h * btn.hy);
         if (lbl != null) {
             if (refLbl != null) {
-                lbl.w = Math.max(refLbl.w, btn.w); lbl.h = refLbl.h;
-                lbl.font = refLbl.font; lbl.color = refLbl.color;
-                lbl.halign = refLbl.halign; lbl.valign = refLbl.valign; lbl.lineOffset = refLbl.lineOffset;
+                lbl.font = refLbl.font; lbl.color = refLbl.color; lbl.lineOffset = refLbl.lineOffset;
             }
+            lbl.w = btn.w; lbl.h = btn.h; lbl.hx = 0.5; lbl.hy = 0.0; lbl.halign = 1; lbl.valign = 1;
             lbl.text = showFps ? "Show FPS: ON" : "Show FPS: OFF";
             lbl.textCache = null;
             if (lbl.vars == null || lbl.vars.length == 0) lbl.vars = new Object[]{ (double) BTN_SHOW_FPS };
@@ -1352,14 +1350,12 @@ public final class Engine {
         if (btn.vars == null || btn.vars.length == 0) btn.vars = new Object[]{ (double) BTN_SHOW_FPS };
         else btn.vars[0] = (double) BTN_SHOW_FPS;
 
-        double lx = lib.imagePoint(btn, 1.0, true), ly = lib.imagePoint(btn, 1.0, false);
-        GameData.Inst lbl = create(data.types.get(408), "GUI_elements", lx, ly);
+        GameData.Inst lbl = create(data.types.get(408), "GUI_elements", btn.x, btn.y - btn.h * btn.hy);
         if (lbl != null) {
             if (refLbl != null) {
-                lbl.w = Math.max(refLbl.w, btn.w); lbl.h = refLbl.h;
-                lbl.font = refLbl.font; lbl.color = refLbl.color;
-                lbl.halign = refLbl.halign; lbl.valign = refLbl.valign; lbl.lineOffset = refLbl.lineOffset;
+                lbl.font = refLbl.font; lbl.color = refLbl.color; lbl.lineOffset = refLbl.lineOffset;
             }
+            lbl.w = btn.w; lbl.h = btn.h; lbl.hx = 0.5; lbl.hy = 0.0; lbl.halign = 1; lbl.valign = 1;
             lbl.text = showFps ? "Show FPS: ON" : "Show FPS: OFF";
             lbl.textCache = null;
             if (lbl.vars == null || lbl.vars.length == 0) lbl.vars = new Object[]{ (double) BTN_SHOW_FPS };
