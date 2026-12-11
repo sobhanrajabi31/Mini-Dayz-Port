@@ -28,6 +28,11 @@ public final class Lib {
             "mac10_unlock", "saiga12_unlock", "aug_unlock", "sv98_unlock", "vss_unlock"
         };
         for (String k : unlockKeys) if (!"1".equals(storage.get(k))) { storage.put(k, "1"); p.put(k, "1"); }
+        e.showFps = "1".equals(storage.get("port_show_fps"));
+    }
+    void savePortPref(String k, String v) {
+        storage.put(k, v);
+        if (persist != null) persist.put(k, v);
     }
     public final Map<String, Integer> deferred = new TreeMap<String, Integer>();   // audio / cursor / etc.: accepted, no effect yet
     private final IdentityHashMap<Cnd, double[]> condState = new IdentityHashMap<Cnd, double[]>();

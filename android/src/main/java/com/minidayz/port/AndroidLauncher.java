@@ -138,6 +138,8 @@ public final class AndroidLauncher extends AndroidApplication {
         };
 
         AndroidApplicationConfiguration config = new AndroidApplicationConfiguration();
+        config.depth = 0; // pure 2D SpriteBatch renderer needs no depth buffer (saves GPU bandwidth on PowerVR/Mali)
+        config.stencil = 0;
         config.useAccelerometer = false;
         config.useCompass = false;
         config.useGyroscope = false;

@@ -37,6 +37,8 @@ public final class Engine {
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
     public static final String PORT_VERSION = "1.2.9";
+    public static final int BTN_SHOW_FPS = 9901;
+    public volatile boolean showFps;
     public static final String MENU_COPYRIGHT = "Mini DAYZ © Bohemia Interactive  •  Android Java Port";
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
@@ -122,6 +124,10 @@ public final class Engine {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
             if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
                 padPageLoaded = true;
+            } else if (layout != null && layout.name.equals("Menu") && "menu_draw_options".equalsIgnoreCase(name)) {
+                injectMenuShowFpsButton();
+            } else if (inPlayLayout && "Options".equalsIgnoreCase(name)) {
+                injectPauseShowFpsButton();
             }
         } finally {
             funcStack.pop();
@@ -144,6 +150,20 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
+        // Handle native Show FPS toggle button in Main Menu Options and In-Game Pause/Options
+        if (layout != null && data.types.size() > 623) {
+            List<GameData.Inst> fpsBtns = data.types.get(623).live;
+            for (int k = 0; k < fpsBtns.size(); k++) {
+                GameData.Inst b = fpsBtns.get(k);
+                if (b.dead || !b.visible || b.opacity <= 0.15) continue;
+                int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
+                if (bid == BTN_SHOW_FPS && hit(b, sx, sy)) {
+                    toggleShowFps();
+                    t.tap = false;
+                    return;
+                }
+            }
+        }
         // Block disabled Main Menu buttons & prevent click-through onto hidden menu_elements while Achievements/Characters/Weapons is open
         // Iterate live instances directly (not picked/SOL, which may be stale between ticks)
         if (layout != null && layout.name.equals("Menu")) {
@@ -1231,6 +1251,120 @@ public final class Engine {
         }
     }
     private double rawDt = 0.016;
+    private void toggleShowFps() {
+        showFps = !showFps;
+        lib.savePortPref("port_show_fps", showFps ? "1" : "0");
+        lib.playSimpleSound("pad_page", -2.5);
+        String label = showFps ? "Show FPS: ON" : "Show FPS: OFF";
+        List<GameData.Inst> lbls = data.types.get(408).live;
+        for (int k = 0; k < lbls.size(); k++) {
+            GameData.Inst l = lbls.get(k);
+            if (!l.dead && l.vars != null && l.vars.length > 0 && (int) Values.num(l.vars[0]) == BTN_SHOW_FPS) {
+                l.text = label;
+                l.textCache = null;
+            }
+        }
+    }
+
+    /** Adds a native "Show FPS: ON/OFF" button to Main Menu Options right above Back (t623 v0==5). */
+    private void injectMenuShowFpsButton() {
+        List<GameData.Inst> btns = data.types.get(623).live;
+        GameData.Inst backBtn = null;
+        for (int k = 0; k < btns.size(); k++) {
+            GameData.Inst b = btns.get(k);
+            if (b.dead || b.layer == null || !b.layer.name.equalsIgnoreCase("menu_elements")) continue;
+            int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
+            if (bid == BTN_SHOW_FPS) return;
+            if (bid == 5) backBtn = b;
+        }
+        if (backBtn == null) return;
+        double margin = Values.num(globals.get("Menu_btn_margins"));
+        if (margin <= 10.0) margin = 48.0;
+        double slotY = backBtn.y;
+        GameData.Inst backLbl = null, refLbl = null;
+        List<GameData.Inst> lbls = data.types.get(408).live;
+        for (int k = 0; k < lbls.size(); k++) {
+            GameData.Inst l = lbls.get(k);
+            if (l.dead || l.layer == null || !l.layer.name.equalsIgnoreCase("menu_elements")) continue;
+            if (refLbl == null) refLbl = l;
+            if (Math.abs(l.x - backBtn.x) < 40.0 && Math.abs(l.y - slotY) < 25.0) backLbl = l;
+        }
+        backBtn.y += margin;
+        if (backLbl != null) backLbl.y += margin;
+
+        GameData.Inst btn = create(data.types.get(623), "menu_elements", backBtn.x, slotY);
+        if (btn == null) return;
+        btn.w = backBtn.w; btn.h = backBtn.h; btn.anim = backBtn.anim; btn.frame = backBtn.frame;
+        if (btn.vars == null || btn.vars.length == 0) btn.vars = new Object[]{ (double) BTN_SHOW_FPS };
+        else btn.vars[0] = (double) BTN_SHOW_FPS;
+
+        double lx = lib.imagePoint(btn, 1.0, true), ly = lib.imagePoint(btn, 1.0, false);
+        GameData.Inst lbl = create(data.types.get(408), "menu_elements", lx, ly);
+        if (lbl != null) {
+            if (refLbl != null) {
+                lbl.w = Math.max(refLbl.w, btn.w); lbl.h = refLbl.h;
+                lbl.font = refLbl.font; lbl.color = refLbl.color;
+                lbl.halign = refLbl.halign; lbl.valign = refLbl.valign; lbl.lineOffset = refLbl.lineOffset;
+            }
+            lbl.text = showFps ? "Show FPS: ON" : "Show FPS: OFF";
+            lbl.textCache = null;
+            if (lbl.vars == null || lbl.vars.length == 0) lbl.vars = new Object[]{ (double) BTN_SHOW_FPS };
+            else lbl.vars[0] = (double) BTN_SHOW_FPS;
+        }
+    }
+
+    /** Adds a native "Show FPS: ON/OFF" button into the unused ImagePoint 4 slot of the in-game Options panel (t431). */
+    private void injectPauseShowFpsButton() {
+        GameData.Inst panel = null;
+        List<GameData.Inst> panels = data.types.get(431).live;
+        for (int k = 0; k < panels.size(); k++) {
+            GameData.Inst p = panels.get(k);
+            if (!p.dead && p.layer != null && p.layer.name.equalsIgnoreCase("GUI_elements") && p.x > -400 && p.y > -400) {
+                panel = p; break;
+            }
+        }
+        if (panel == null) return;
+        GameData.Inst refBtn = null;
+        List<GameData.Inst> btns = data.types.get(623).live;
+        for (int k = 0; k < btns.size(); k++) {
+            GameData.Inst b = btns.get(k);
+            if (b.dead || b.layer == null || !b.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+            int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
+            if (bid == BTN_SHOW_FPS) return;
+            if (refBtn == null || bid == 4) refBtn = b;
+        }
+        GameData.Inst refLbl = null;
+        List<GameData.Inst> lbls = data.types.get(408).live;
+        for (int k = 0; k < lbls.size(); k++) {
+            GameData.Inst l = lbls.get(k);
+            if (!l.dead && l.layer != null && l.layer.name.equalsIgnoreCase("GUI_elements") && l.x > -400 && l.y > -400) {
+                refLbl = l; break;
+            }
+        }
+        double bx = lib.imagePoint(panel, 4.0, true), by = lib.imagePoint(panel, 4.0, false);
+        GameData.Inst btn = create(data.types.get(623), "GUI_elements", bx, by);
+        if (btn == null) return;
+        if (refBtn != null) {
+            btn.w = refBtn.w; btn.h = refBtn.h; btn.anim = refBtn.anim; btn.frame = refBtn.frame;
+        }
+        if (btn.vars == null || btn.vars.length == 0) btn.vars = new Object[]{ (double) BTN_SHOW_FPS };
+        else btn.vars[0] = (double) BTN_SHOW_FPS;
+
+        double lx = lib.imagePoint(btn, 1.0, true), ly = lib.imagePoint(btn, 1.0, false);
+        GameData.Inst lbl = create(data.types.get(408), "GUI_elements", lx, ly);
+        if (lbl != null) {
+            if (refLbl != null) {
+                lbl.w = Math.max(refLbl.w, btn.w); lbl.h = refLbl.h;
+                lbl.font = refLbl.font; lbl.color = refLbl.color;
+                lbl.halign = refLbl.halign; lbl.valign = refLbl.valign; lbl.lineOffset = refLbl.lineOffset;
+            }
+            lbl.text = showFps ? "Show FPS: ON" : "Show FPS: OFF";
+            lbl.textCache = null;
+            if (lbl.vars == null || lbl.vars.length == 0) lbl.vars = new Object[]{ (double) BTN_SHOW_FPS };
+            else lbl.vars[0] = (double) BTN_SHOW_FPS;
+        }
+    }
+
     private boolean pauseWasOpen;
     private double pauseAnim = 1.0, pauseCurOffY = 0.0, pauseDimAlpha = 0.0;
     private GameData.Inst pauseDimInst;

@@ -8,7 +8,6 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
-import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,17 +26,20 @@ public final class LibGdxGfx implements Gfx {
     private final SpriteBatch batch;
     private final OrthographicCamera camera = new OrthographicCamera();
     private final Map<String, Texture> textures = new HashMap<String, Texture>();
-    private final ArrayDeque<double[]> layerStack = new ArrayDeque<double[]>();
+    private final double[][] layerStack = new double[16][7];
+    private int stackTop;
 
     private boolean batchOpen;
     private FrameBuffer layerFbo;
+    private Texture whiteTex;
     private int fboW, fboH;
     private boolean inFbo;
     private int curBlendMode = BLEND_NORMAL;
     private double scrW = 1, scrH = 1, unit = 1;
     private double viewL, viewT, viewR, viewB;
     private double curCx, curCy, curScale = 1;
-    public int culled;
+    public int culled, lastDrawCalls;
+    public boolean lastUsedFbo;
 
     // Current text state
     private String fontFace = "sans-serif";
@@ -168,7 +170,9 @@ public final class LibGdxGfx implements Gfx {
         scrH = Math.max(1.0, screenHpx);
         unit = Math.max(0.1, u);
         culled = 0;
-        layerStack.clear();
+        lastDrawCalls = 0;
+        lastUsedFbo = false;
+        stackTop = 0;
         if (batchOpen) { batch.end(); batchOpen = false; }
         if (inFbo && layerFbo != null) {
             try { layerFbo.end(); } catch (Throwable ignored) { }
@@ -280,19 +284,31 @@ public final class LibGdxGfx implements Gfx {
         double k = unit * scale;
         if (k <= 1e-6) k = 1e-6;
         double vw = scrW / k, vh = scrH / k;
+        // Snap camera centre to exact physical screen pixel boundaries to prevent sub-pixel shimmer on repeating pixel-art tilemaps
+        double halfWpx = scrW * 0.5, halfHpx = scrH * 0.5;
+        double snapCx = (Math.floor(cx * k - halfWpx + 0.5) + halfWpx) / k;
+        double snapCy = (Math.floor(cy * k - halfHpx + 0.5) + halfHpx) / k;
         camera.setToOrtho(true, (float) vw, (float) vh);
-        camera.position.set((float) cx, (float) cy, 0f);
+        camera.position.set((float) snapCx, (float) snapCy, 0f);
         camera.update();
-        viewL = cx - vw * 0.5;
-        viewR = cx + vw * 0.5;
-        viewT = cy - vh * 0.5;
-        viewB = cy + vh * 0.5;
+        viewL = snapCx - vw * 0.5;
+        viewR = snapCx + vw * 0.5;
+        viewT = snapCy - vh * 0.5;
+        viewB = snapCy + vh * 0.5;
         batch.setProjectionMatrix(camera.combined);
     }
 
+    private void pushStack() {
+        if (stackTop < layerStack.length) {
+            double[] slot = layerStack[stackTop++];
+            slot[0] = curCx; slot[1] = curCy; slot[2] = curScale;
+            slot[3] = viewL; slot[4] = viewT; slot[5] = viewR; slot[6] = viewB;
+        }
+    }
+
     @Override public void pushLayer(double cx, double cy, double scale) {
-        if (batchOpen) { batch.end(); batchOpen = false; }
-        layerStack.push(new double[]{curCx, curCy, curScale, viewL, viewT, viewR, viewB});
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
+        pushStack();
         applyLayer(cx, cy, scale);
         applyBlendFunc(BLEND_NORMAL);
         batch.begin();
@@ -300,10 +316,10 @@ public final class LibGdxGfx implements Gfx {
     }
 
     @Override public void popLayer() {
-        if (batchOpen) { batch.end(); batchOpen = false; }
-        if (!layerStack.isEmpty()) {
-            double[] p = layerStack.pop();
-            if (!layerStack.isEmpty()) {
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
+        if (stackTop > 0) {
+            double[] p = layerStack[--stackTop];
+            if (stackTop > 0) {
                 applyLayer(p[0], p[1], p[2]);
                 applyBlendFunc(BLEND_NORMAL);
                 batch.begin();
@@ -325,12 +341,13 @@ public final class LibGdxGfx implements Gfx {
             pushLayer(cx, cy, scale);
             return false;
         }
-        if (batchOpen) { batch.end(); batchOpen = false; }
-        layerStack.push(new double[]{curCx, curCy, curScale, viewL, viewT, viewR, viewB});
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
+        pushStack();
         layerFbo.begin();
         Gdx.gl.glClearColor(0f, 0f, 0f, 0f);
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
         inFbo = true;
+        lastUsedFbo = true;
         applyLayer(cx, cy, scale);
         applyBlendFunc(BLEND_NORMAL);
         batch.begin();
@@ -343,7 +360,7 @@ public final class LibGdxGfx implements Gfx {
             popLayer();
             return;
         }
-        if (batchOpen) { batch.end(); batchOpen = false; }
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
         layerFbo.end();
         inFbo = false;
         curBlendMode = BLEND_NORMAL;
@@ -361,13 +378,14 @@ public final class LibGdxGfx implements Gfx {
             // so flipY=false maps v=1 back to screen top (y=0) under the Y-down screen camera.
             batch.draw(tex, 0f, 0f, (float) scrW, (float) scrH, 0, 0, fboW, fboH, false, false);
             batch.end();
+            lastDrawCalls += batch.renderCalls;
             batch.setColor(1f, 1f, 1f, 1f);
             batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
         }
 
-        if (!layerStack.isEmpty()) {
-            double[] p = layerStack.pop();
-            if (!layerStack.isEmpty()) {
+        if (stackTop > 0) {
+            double[] p = layerStack[--stackTop];
+            if (stackTop > 0) {
                 applyLayer(p[0], p[1], p[2]);
                 applyBlendFunc(BLEND_NORMAL);
                 batch.begin();
@@ -376,6 +394,36 @@ public final class LibGdxGfx implements Gfx {
                 viewL = p[3]; viewT = p[4]; viewR = p[5]; viewB = p[6];
             }
         }
+    }
+
+    /** Draws a compact translucent performance overlay in layout units (called only when Show FPS is enabled). */
+    public void drawPerfOverlay(String line1, String line2, int fps, double x, double y) {
+        if (line1 == null || line1.isEmpty()) return;
+        if (whiteTex == null) {
+            Pixmap pm = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+            pm.setColor(1f, 1f, 1f, 1f);
+            pm.fill();
+            whiteTex = new Texture(pm, false);
+            pm.dispose();
+        }
+        double vw = scrW / unit, vh = scrH / unit;
+        pushLayer(vw * 0.5, vh * 0.5, 1.0);
+        setFont("monospace", 10.5, true, false, 0xFFFFFFFF);
+        double w1 = measure(line1);
+        double w2 = (line2 != null && !line2.isEmpty()) ? measure(line2) : 0.0;
+        double padX = 6.0, padY = 4.0, lineH = 13.0;
+        double boxW = Math.max(w1, w2) + padX * 2.0;
+        double boxH = padY * 2.0 + lineH + (w2 > 0.0 ? lineH : 0.0);
+        batch.setColor(0f, 0f, 0f, 0.65f);
+        batch.draw(whiteTex, (float) x, (float) y, (float) boxW, (float) boxH);
+        int c1 = fps >= 55 ? 0xFF6CFF6C : (fps >= 40 ? 0xFFFFE066 : 0xFFFF6B6B);
+        setFont("monospace", 10.5, true, false, c1);
+        drawText(line1, x + padX, y + padY + 10.0, 1.0);
+        if (w2 > 0.0) {
+            setFont("monospace", 10.5, false, false, 0xFFE6E6E6);
+            drawText(line2, x + padX, y + padY + 10.0 + lineH, 1.0);
+        }
+        popLayer();
     }
 
     @Override public void sprite(String file, int sx, int sy, int sw, int sh, double x, double y,
@@ -504,6 +552,7 @@ public final class LibGdxGfx implements Gfx {
             inFbo = false;
         }
         if (layerFbo != null) { layerFbo.dispose(); layerFbo = null; fboW = fboH = 0; }
+        if (whiteTex != null) { whiteTex.dispose(); whiteTex = null; }
         batch.dispose();
         for (Texture t : textures.values()) { if (t != null) t.dispose(); }
         textures.clear();
