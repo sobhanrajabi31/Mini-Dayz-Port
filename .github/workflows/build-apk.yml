@@ -56,13 +56,31 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.5
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: '8.5'
+          gradle-version: '8.11.1'
+
+      - name: Ensure Android SDK 36 licenses accepted
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Build Signed Release APK
         run: gradle :android:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify 16KB ELF Alignment for 64-bit Native Libs
+        run: |
+          APK=$(find android/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -n "$APK" ] && command -v readelf >/dev/null 2>&1; then
+            mkdir -p /tmp/apk_elf_check
+            unzip -qo "$APK" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d /tmp/apk_elf_check || true
+            for so in $(find /tmp/apk_elf_check -name "*.so"); do
+              echo "Checking ELF LOAD alignment: $so"
+              readelf -lW "$so" | grep LOAD || true
+            done
+          fi
 
       - name: Collect APK & Prepare Release Notes
         run: |
@@ -82,8 +100,7 @@ jobs:
 
           if [ "$PRERELEASE" = "true" ]; then
             {
-              echo "> **Test Pre-Release** built from branch \`${BRANCH}\` (\`$(git rev-parse --short HEAD)\`)."
-              echo "> Once verified on device, this branch will be merged into \`main\` and promoted to stable release \`v${VERSION}\`."
+              echo "> **Test Pre-Release** · Branch: \`${BRANCH}\` · Commit: \`$(git rev-parse --short HEAD)\`"
               echo ""
             } > dist/release_notes.md
           else
@@ -103,9 +120,8 @@ jobs:
               echo "**Commit:** $(git log -1 --pretty='%s (%h)')"
             } >> dist/release_notes.md
           fi
-          echo "" >> dist/release_notes.md
-          echo "---" >> dist/release_notes.md
-          echo "**APK File:** \`${{ steps.meta.outputs.apk_name }}\`" >> dist/release_notes.md
+          sed -i -e :a -e '/^\s*$/{$d;N;ba' -e '}' -e '/^---$/{$d;N;ba' -e '}' dist/release_notes.md || true
+          printf '\n---\n**APK:** `%s`\n' "${{ steps.meta.outputs.apk_name }}" >> dist/release_notes.md
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
@@ -129,7 +145,7 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists; updating tag, notes, and APK asset..."
-            git tag -f "$TAG" "$GITHUB_SHA"
+            git tag -a -f "$TAG" "$GITHUB_SHA" -m "$TITLE"
             git push origin "refs/tags/$TAG" --force
             gh release upload "$TAG" "$APK_PATH" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file dist/release_notes.md

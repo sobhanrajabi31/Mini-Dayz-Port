@@ -14,7 +14,11 @@ public final class LayoutRenderer {
         java.util.Arrays.fill(unsupportedByPlugin, 0);
         g.beginFrame(screenWpx, screenHpx, unit);
         double ox = d.designW / 2.0, oy = d.designH / 2.0;      // Construct 2 parallax origin
-        for (GameData.Layer ly : layout.layers) {
+        boolean openDirect = false;
+        double openCx = 0, openCy = 0, openS = -1;
+        int activeBlend = Gfx.BLEND_NORMAL;
+        for (int li = 0, ln = layout.layers.size(); li < ln; li++) {
+            GameData.Layer ly = layout.layers.get(li);
             if (!ly.visible || ly.opacity <= 0.003) continue;
             double cx = (scrollX - ox) * ly.parallaxX + ox;      // layer centre in layer coordinates
             double cy = (scrollY - oy) * ly.parallaxY + oy;
@@ -42,29 +46,53 @@ public final class LayoutRenderer {
             if (!anyDrawable) continue;
 
             boolean wantFbo = ly.forceOwnTexture || hasOnScreenDstMask;
-            boolean usingFbo = false;
             if (wantFbo) {
-                usingFbo = g.beginLayerTexture(cx, cy, s);
-            } else {
-                g.pushLayer(cx, cy, s);
-            }
-            double layerAlphaMul = usingFbo ? 1.0 : ly.opacity;
-            int activeBlend = Gfx.BLEND_NORMAL;
-            for (int k = 0, n = ly.insts.size(); k < n; k++) {
-                GameData.Inst in = ly.insts.get(k);
-                if (!usingFbo && (in.blendMode == Gfx.BLEND_DEST_OUT || in.blendMode == Gfx.BLEND_DEST_IN)) continue;
-                if (in.blendMode != activeBlend) {
-                    g.setBlendMode(in.blendMode);
-                    activeBlend = in.blendMode;
+                if (openDirect) {
+                    if (activeBlend != Gfx.BLEND_NORMAL) { g.setBlendMode(Gfx.BLEND_NORMAL); activeBlend = Gfx.BLEND_NORMAL; }
+                    g.popLayer();
+                    openDirect = false;
                 }
-                drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
-            }
-            if (activeBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
-            if (usingFbo) {
-                g.endLayerTexture(ly.opacity);
+                boolean usingFbo = g.beginLayerTexture(cx, cy, s);
+                double layerAlphaMul = usingFbo ? 1.0 : ly.opacity;
+                int fboBlend = Gfx.BLEND_NORMAL;
+                for (int k = 0, n = ly.insts.size(); k < n; k++) {
+                    GameData.Inst in = ly.insts.get(k);
+                    if (!usingFbo && (in.blendMode == Gfx.BLEND_DEST_OUT || in.blendMode == Gfx.BLEND_DEST_IN)) continue;
+                    if (in.blendMode != fboBlend) {
+                        g.setBlendMode(in.blendMode);
+                        fboBlend = in.blendMode;
+                    }
+                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
+                }
+                if (fboBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
+                if (usingFbo) g.endLayerTexture(ly.opacity);
+                else g.popLayer();
             } else {
-                g.popLayer();
+                // Coalesce consecutive non-FBO layers sharing identical camera (cx, cy, s) into one SpriteBatch pass
+                if (!openDirect || openCx != cx || openCy != cy || openS != s) {
+                    if (openDirect) {
+                        if (activeBlend != Gfx.BLEND_NORMAL) { g.setBlendMode(Gfx.BLEND_NORMAL); activeBlend = Gfx.BLEND_NORMAL; }
+                        g.popLayer();
+                    }
+                    g.pushLayer(cx, cy, s);
+                    openDirect = true; openCx = cx; openCy = cy; openS = s;
+                    activeBlend = Gfx.BLEND_NORMAL;
+                }
+                double layerAlphaMul = ly.opacity;
+                for (int k = 0, n = ly.insts.size(); k < n; k++) {
+                    GameData.Inst in = ly.insts.get(k);
+                    if (in.blendMode == Gfx.BLEND_DEST_OUT || in.blendMode == Gfx.BLEND_DEST_IN) continue;
+                    if (in.blendMode != activeBlend) {
+                        g.setBlendMode(in.blendMode);
+                        activeBlend = in.blendMode;
+                    }
+                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
+                }
             }
+        }
+        if (openDirect) {
+            if (activeBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
+            g.popLayer();
         }
     }
 

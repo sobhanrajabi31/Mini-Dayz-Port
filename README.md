@@ -1,41 +1,33 @@
 # Mini DAYZ — Native Android Java Port (LibGDX)
 
-A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
-
-> **Current Release:** `Port v1.2.8` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
-
----
+> **Current Version:** `Port v1.2.9` · [CHANGELOG.md](CHANGELOG.md)
 
 ## Overview
 
-The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 web app running inside a WebView container, which suffers from compatibility breaks and performance issues on modern Android devices. This project replaces the JavaScript/WebView layer with a lightweight, purpose-built Java runtime engine powered by **LibGDX** and **OpenGL ES**, while loading the original game data, event sheets, sprites, tilemaps, audio, and localizations natively.
-
-### Key Highlights
-
-- **Native Performance:** Built on LibGDX (`1.12.1`) with hardware-accelerated OpenGL ES rendering and a 160px spatial hash grid broadphase for collisions and raycasting.
-- **Full Event-Sheet Runtime:** Executes the original Construct 2 event model (`EventModel`, `Engine`, `Lib`) natively in Java — including families, containers, SOL snapshotting, nested function call stacks, timers, waits, arrays, dictionaries, and XML localization.
-- **Complete Gameplay Parity (`1.x` Series):**
-  - Procedural island generation with clean tilemap clipping, coastal wilderness buffers, roads, towns, military bases, and underground bunkers.
-  - Full inventory drag-and-drop, item durability, crafting, clothing/equipment rendering, campfires, vehicles, weather, and day/night cycles.
-  - True Line of Sight (`LOS`) raycasting against building walls and obstacles, exact quadratic `Turret` targeting, and sub-stepped `Bullet` solid bouncing for zombies, bandits, and wildlife.
-  - Responsive mobile controls supporting both a **floating virtual joystick** and **Movement by Tap**, plus readable scaled interaction menus.
-- **100% Offline & Privacy-Friendly:** Telemetry, ad SDKs, and external social links are cleanly stripped via `OfflinePolicy` and main menu cleanup.
-- **Binary Save/Load System:** Fast GZIP-compressed local state persistence (`v3` format, backward-compatible with `v1`/`v2` saves) including `LOS` obstacles and `Turret` target lists.
-- **Multi-Language Support:** Supports all 8 original localizations (`EN`, `RU`, `DE`, `ES`, `FR`, `IT`, `CZ`, `PT`).
+The original Android release of **Mini DAYZ (v1.4.1)** ran as an HTML5/Construct 2 app inside Cordova/WebView, which breaks and underperforms on newer Android versions. This port replaces the JavaScript/WebView layer with a native **Java + LibGDX (OpenGL ES)** runtime while loading the original game data (`data.js`, event sheets, sprites, tilemaps, audio, and localizations) directly.
 
 ---
 
-## Versioning Policy
+## Core Specs
 
-This repository uses semantic-style versioning tailored to the port roadmap:
+| Area | Details |
+| :--- | :--- |
+| **Engine & Render** | Native Java event-sheet VM (`Engine`, `EventModel`, `Lib`: families, containers, SOL, nested function stacks) + LibGDX `1.14.0` OpenGL ES renderer, FBO night lighting (`Destination-Out`), `SpriteFont2`, `Particles`, 160px spatial hash grid |
+| **Android Support** | `minSdk 21` / `compileSdk 36` / `targetSdk 36` (Android 7–16), 16KB page-size `.so` alignment, Edge-to-Edge + Display Cutout, Predictive Back, `AudioFocus` |
+| **Gameplay Parity** | Procedural islands, inventory drag-and-drop, vehicles, campfires, weather, day/night cycle, `LOS` raycasting, `Turret` quadratic aim, `Bullet` solid bounce, floating joystick & tap movement |
+| **Audio & Saves** | `AndroidAudio` (`SoundPool` + `MediaPlayer`, 3D attenuation + stereo panning), GZIP binary Save/Load (`v3`, backward-compatible with `v1`/`v2`), 8 localizations (`EN/RU/DE/ES/FR/IT/CZ/PT`) |
+| **Offline Policy** | Zero telemetry, ads, OAuth, or external links (`data.js` scrubbed + `OfflinePolicy` runtime guards) |
 
-- **`1.0.x`** — Core native runtime foundation, rendering, map generation, controls, and inventory parity.
-- **`1.2.x`** *(Current)* — Full audio parity, UI/Menu polish, HUD SpriteFont2, particle effects, night lighting FBO, and WebGL shader effects for the core Survival experience.
-- **`1.1.x`** — NPC AI, real `LOS`/`Turret`/`Bullet` physics, spatial collision optimization, combat balance, and UI polish.
-- **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
-- **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
+---
 
-The active version (`Port v1.2.8`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+## Versioning
+
+- **`1.0.x`** — Core runtime, rendering, map generation, controls, inventory.
+- **`1.1.x`** — `LOS`/`Turret`/`Bullet` physics, spatial grid, combat hitboxes, containers.
+- **`1.2.x`** *(Current)* — Audio, UI/HUD, `SpriteFont2`, particles, vehicles, night FBO, Android 7–16, WebGL shaders, Save/Load v4, Special Game Modes.
+- **`2.0.0+`** *(Planned)* — New features, mechanics, and Windows PC build (mouse & keyboard).
+
+Active version (`Port v1.2.9`) is synced across `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -43,85 +35,72 @@ The active version (`Port v1.2.8`) is displayed in the top-left corner of the Ma
 
 ```text
 .
+├── .agents/skills/concise-release-docs/  # Repo writing style skill
 ├── .github/workflows/
-│   └── build-apk.yml                # Automated signed Release APK CI (JDK 17, Gradle 8.5, Node 24)
-├── core/
-│   └── src/main/java/com/minidayz/port/
-│       ├── Engine.java              # Event-sheet VM, SOL/container manager, save/load, tick loop
-│       ├── Lib.java                 # Construct 2 plugins, behaviors (LOS, Turret, Bullet, EightDir, Car, Pin, DragDrop)
-│       ├── EventModel.java          # Parsed event sheets, conditions, actions, expressions
-│       ├── GameData.java            # Asset/layout/type/family/container model loader from data.js
-│       ├── LayoutRenderer.java      # Multi-layer parallax & zoom renderer (Sprites, clipped Tilemaps, NinePatch, Text)
-│       ├── LibGdxGfx.java           # LibGDX OpenGL ES drawing backend
-│       ├── LibGdxAudio.java         # Positional & tagged audio backend
-│       ├── MiniDayZGame.java        # LibGDX ApplicationAdapter & touch/input bridge
-│       ├── Tilemap.java             # Tilemap RLE decoding, flags, and collision polygons
-│       ├── TextLayout.java          # Word-wrapping & font rasterization layout
-│       ├── OfflinePolicy.java       # Offline redirect & external SDK neutralization
-│       └── Values.java / Json.java  # Dynamic C2 value coercion & fast JSON parser
+│   ├── build-apk.yml                     # Signed Release APK CI (JDK 17, Gradle 8.11.1, AGP 8.9.1)
+│   └── sync-release-notes.yml            # Syncs GitHub Release descriptions from CHANGELOG.md
+├── core/src/main/java/com/minidayz/port/
+│   ├── Engine.java                       # Event-sheet VM, SOL/containers, save/load, tick loop
+│   ├── Lib.java                          # C2 plugins & behaviors (LOS, Turret, Bullet, EightDir, Car, Pin, Particles)
+│   ├── EventModel.java / GameData.java   # Event sheets & data.js model loader
+│   ├── LayoutRenderer.java / LibGdxGfx.java  # Parallax/zoom renderer, FBO & GL blend modes
+│   ├── LibGdxAudio.java / AudioOut.java  # Positional & tagged audio interfaces
+│   ├── MiniDayZGame.java / PlatformBridge.java # LibGDX ApplicationAdapter & platform bridge
+│   ├── Tilemap.java / TextLayout.java    # Tilemap RLE/polygons & text wrapping
+│   └── OfflinePolicy.java / Values.java / Json.java
 ├── android/
-│   ├── AndroidManifest.xml          # Android configuration (minSdk 21, targetSdk 34)
-│   ├── build.gradle                 # Android build & native ABI packaging (armeabi-v7a, arm64-v8a, x86, x86_64)
-│   ├── assets/                      # Game data (data.js, refs.txt, XML localizations, sprites, audio)
-│   └── src/main/java/com/minidayz/port/
-│       ├── AndroidLauncher.java     # Android entry point
-│       ├── AndroidAudio.java        # Android audio implementation
-│       └── AndroidTextRasterizer.java
-├── CHANGELOG.md                     # Detailed version history
+│   ├── AndroidManifest.xml               # minSdk 21, targetSdk 36, cutout/back/multi-window config
+│   ├── build.gradle                      # ABI natives (armeabi-v7a, arm64-v8a, x86, x86_64) & 16KB packaging
+│   ├── assets/                           # data.js, refs.txt, XML localizations, sprites, audio
+│   └── src/main/java/com/minidayz/port/  # AndroidLauncher, AndroidAudio, AndroidTextRasterizer
+├── CHANGELOG.md
 └── README.md
 ```
 
 ---
 
-## Building from Source
+## Build & Release
 
-### Prerequisites
-- **JDK 17** (Temurin / OpenJDK)
-- **Android SDK** (Platform 34 & Build-Tools)
-- **Gradle 8.5** (or Android Studio)
+### Prerequisites & Local Build
+- **JDK 17** · **Android SDK 36** · **Gradle 8.11.1**
 
-### Local Build
 ```bash
 git clone https://github.com/sobhanrajabi31/Mini-Dayz-Port.git
 cd Mini-Dayz-Port
 gradle :android:assembleRelease --no-daemon
 ```
-The signed APK will be generated at:
-```text
-android/build/outputs/apk/release/android-release.apk
-```
+Output APK: `android/build/outputs/apk/release/android-release.apk`
 
-### Automated Build & Release Flow (GitHub Actions)
-This project uses a two-stage **Pre-Release → Verified Release** pipeline via `.github/workflows/build-apk.yml`:
-1. **Test Pre-Release (`feat/**`, `stage/**`, `hotfix/**`):** Every push to a feature, stage, or hotfix branch builds a signed APK and publishes/updates a **`v<version>-test` Pre-Release** in GitHub Releases for on-device testing.
-2. **Verified Stable Release (`main` / `master`):** Once tested and approved on device, merging the branch into `main` publishes the official **`v<version>`** Tag + GitHub Release with the verified APK, automatically removes the temporary `v<version>-test` pre-release, and cleans up completed previous workflow runs & artifacts.
+### CI Release Flow (`.github/workflows/build-apk.yml`)
+1. **Staging (`feat/**`, `stage/**`, `hotfix/**`):** Builds signed APK and creates/updates `v<version>-test` Pre-Release.
+2. **Production (`main` / `master`):** Publishes verified `v<version>` Tag + Release, deletes `v<version>-test`, and cleans completed older workflow runs/artifacts.
 
 ---
 
 ## Roadmap
 
-- [x] Core native Construct 2 runtime & LibGDX renderer (`1.0.x`)
-- [x] Full inventory drag-and-drop, world generation, controls & visual depth sorting (`1.0.x`)
-- [x] Real `LOS` obstacle raycasting, `Turret` AI, `Bullet` solid physics & spatial grid broadphase (`1.1.x`)
-- [x] Combat hitboxes, container sync, campfire/corpse animations & menu cleanup (`1.1.x`)
-- [x] **Stage 1 (`1.2.0`):** Complete Audio Parity — `Audio.Play` / `Audio.PlayAtObject` (menu music, campfire guitar, car doors/engines, bunker doors, radio, refuel/repair), `SetMuted` fix & stereo directional panning
-- [x] **Hotfix (`1.2.1`):** Wolf wall-LOS gating, outdoor NPC building-clearance spawning, iterative tree/vehicle overlap resolution, viewport-wide obstacle depth sorting & automated CI run/artifact cleanup
-- [x] **QoL & Visuals (`1.2.2`):** Direct ground-ammo loading onto pistols & rifles (`pickpile`), universal non-building obstacle depth sorting & vertical fence seam fix
-- [x] **Stage 2 (`1.2.3`):** Menu, Unlocks & Map UI Polish — Zero-flicker Local Map open, Unlocks `Current` button lock, responsive Unlocks centering/Close `X` safe inset, clean "Go to menu" transition & persistent vertically-centered Menu copyright footer
-- [x] **Stage 3 (`1.2.4`):** HUD SpriteFont2, Achievements & Unlocks Overhaul — Temperature (`gui_heat_text` with warm/cold HSL hue) & Radiation (`gui_radiation_text`) renderers, `Sprite.acts.ZMoveToObject`, wrapped `TextHeight` overlap fix, `X_COND` Achievement title fix, Achievements click-through & `menu_achieves_open` reset fix, `LocalStorage.CheckItemExists` fix, all 15 characters & 5 unlockable firearms unlocked by default, and temporary lock on Special Game Modes until core Survival is complete
-- [x] **Hotfix (`1.2.5`):** Car trunk animation & loot drop fix (`deathRow` SOL parity), `"Mismatch"` ammo counter coercion fix (`Values.cmp`), smooth Unlocks/Achievements fade transitions, persistent top-left version badge, full-canopy tree/car separation, and zombie building-perimeter & wall-unstuck enforcement
-- [x] **Stage 4 (`1.2.6`):** External Links & Online References Complete Removal — Full audit and complete scrubbing of all remaining external URLs, telemetry endpoints, account/store links, and Main Menu social/promo buttons (`Facebook`, `VK`, `Arma Mobile Ops`) across Java sources and bundled game assets (`data.js`) so the port contains zero external web references
-- [x] **Stage 5 (`1.2.7`):** Full Construct 2 Particle System & Vehicle Physics Overhaul — All particle emitters (Molotov flames, grenade sparks, muzzle dust, airdrop smoke, car tire dirt & engine smoke) plus complete `Car` steering/drift-recovery fix (`angleClockwise`), true wall-normal bounce, obstacle smashing (`registerCollision`), live rotated vehicle solids, safe car-exit door placement, and driving UI/tree-sweep fixes
-- [x] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers) & ultra-wide night/NVG overlay coverage
-- [ ] **Stage 7 (`1.2.9`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
-- [ ] **Stage 8 (`1.2.10`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
-- [ ] **Stage 9+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1
+- [x] **1.0.x:** Core native C2 runtime, LibGDX renderer, world generation, inventory & controls
+- [x] **1.1.x:** `LOS` raycasting, `Turret` AI, `Bullet` solid physics, spatial grid, hitboxes & containers
+- [x] **Stage 1 (`1.2.0`):** Full audio (`Play`/`PlayAtObject`), `SetMuted` fix, 3D attenuation & stereo pan
+- [x] **Hotfix (`1.2.1`):** Wolf wall-LOS, outdoor NPC spawns, tree/car separation, CI cleanup
+- [x] **QoL (`1.2.2`):** Direct ground-ammo loading (`pickpile`), obstacle depth sorting, fence seams
+- [x] **Stage 2 (`1.2.3`):** Local Map flicker fix, Unlocks/Pause/Go-to-menu polish, footer alignment
+- [x] **Stage 3 (`1.2.4`):** HUD `SpriteFont2` (heat/radiation), `ZMoveToObject`, Achievements fixes, default unlocks
+- [x] **Hotfix (`1.2.5`):** Trunk loot `deathRow` SOL fix, `"Mismatch"` ammo fix, fence/forest colliders, flanking AI, overlay transitions
+- [x] **Stage 4 (`1.2.6`):** Full external URL/telemetry/OAuth/social scrub (`data.js`) & `Mini DayZ` app label
+- [x] **Stage 5 (`1.2.7`):** Construct 2 `Particles` engine & `Car` steering/bounce/smashing/HUD/visual overhaul
+- [x] **Stage 6 (`1.2.8`):** Night lighting RGBA8888 FBO, `Destination-Out` cutouts, night/dawn AI vision, zero-delay Map Pad audio
+- [x] **Stage 7 (`1.2.9`):** Android 7–16 compatibility (`LibGDX 1.14.0`, `AGP 8.9.1`, `SDK 36`, 16KB libs, cutout/insets, Predictive Back, `AudioFocus`)
+- [x] **Stage 8 (Priority 1):** Project skill `concise-release-docs` (`.agents/skills/concise-release-docs/SKILL.md`)
+- [x] **Stage 9 (Priority 2):** Rewrite `CHANGELOG.md`, `README.md`, git tags & GitHub Release notes via `concise-release-docs`
+- [ ] **Stage 10 (`1.2.10`):** Main Menu Benchmark Mode & Deep Performance Optimization — Repeatable CPU/GPU stress benchmark with score/telemetry readout & renderer/VM optimization targeting 60 FPS on entry-level devices
+- [ ] **Stage 11 (`1.2.11`):** WebGL shader effects (`Grayscale`, `Hit_effect`, `AdjustHSL`, `Outline`, `Tint`/`SetColor`, `Overlay`)
+- [ ] **Stage 12 (`1.2.12`):** Stability, Save/Load v4 (particles/effects) & Special Game Modes (`List`)
+- [ ] **Stage 13+ (`2.0.0+`):** Custom features & Windows PC cross-platform build (mouse & keyboard)
 
 ---
 
-## Credits & Legal Notice
+## Credits & Legal
 
-- **Mini DAYZ** is an original game created and owned by **Bohemia Interactive**. All original game assets, sprites, sounds, and data belong to their respective copyright holders.
-- This project is an **unofficial, non-commercial technical port** created for preservation, learning, and modern Android compatibility.
-
----
+- **Mini DAYZ** is created and owned by **Bohemia Interactive**. Original assets and data belong to their copyright holders.
+- Unofficial, non-commercial technical port for preservation and Android 7–16 compatibility.
