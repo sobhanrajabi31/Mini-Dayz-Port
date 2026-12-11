@@ -6,18 +6,18 @@ import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
-import com.badlogic.gdx.graphics.g2d.PixmapPacker;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
-import com.badlogic.gdx.math.Rectangle;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * LibGDX OpenGL ES backend implementing Gfx:
  * - Nearest-neighbour filtering for crisp pixel art
- * - Dynamic runtime PixmapPacker sprite & text atlases to collapse GPU draw calls
+ * - Incremental glTexSubImage2D ShelfAtlas for sprites & text (collapses GPU draw calls with zero CPU page Pixmap overhead)
  * - Y-down camera matching Construct 2 / Android Canvas coordinates
  * - Full support for mirrored/rotated sprites, 8-way tile flips, GLES2-safe tiled backgrounds
  * - GPU-cached rasterized text via PlatformBridge for exact Unicode & font metrics
@@ -34,8 +34,8 @@ public final class LibGdxGfx implements Gfx {
     private final OrthographicCamera camera = new OrthographicCamera();
     private final Map<String, Texture> textures = new HashMap<String, Texture>();
     private final Map<String, AtlasEntry> spriteEntries = new HashMap<String, AtlasEntry>();
-    private PixmapPacker spritePacker;
-    private PixmapPacker textPacker;
+    private final ShelfAtlas spriteAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_SPRITE_ATLAS_PAGES, 2, Texture.TextureFilter.Nearest);
+    private final ShelfAtlas textAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_TEXT_ATLAS_PAGES, 2, Texture.TextureFilter.Linear);
     private final double[][] layerStack = new double[16][7];
     private int stackTop;
 
@@ -45,6 +45,62 @@ public final class LibGdxGfx implements Gfx {
         final boolean standalone;
         AtlasEntry(Texture tex, int ox, int oy, int w, int h, boolean standalone) {
             this.tex = tex; this.ox = ox; this.oy = oy; this.w = w; this.h = h; this.standalone = standalone;
+        }
+    }
+
+    /** Lightweight incremental shelf texture atlas using Texture.draw(Pixmap, x, y) (glTexSubImage2D) with zero retained CPU page Pixmaps. */
+    private static final class ShelfAtlas {
+        final int pageSize, maxPages, pad;
+        final Texture.TextureFilter filter;
+        final List<Texture> pages = new ArrayList<Texture>();
+        int curX, curY, shelfH;
+
+        ShelfAtlas(int pageSize, int maxPages, int pad, Texture.TextureFilter filter) {
+            this.pageSize = pageSize; this.maxPages = maxPages; this.pad = pad; this.filter = filter;
+            this.curX = pad; this.curY = pad;
+        }
+
+        boolean isFull() { return pages.size() >= maxPages; }
+
+        int[] pack(Pixmap pm, Texture[] outTex) {
+            int pw = pm.getWidth(), ph = pm.getHeight();
+            if (pw <= 0 || ph <= 0 || pw + pad * 2 > pageSize || ph + pad * 2 > pageSize) return null;
+            if (pages.isEmpty()) {
+                if (!allocPage()) return null;
+            }
+            if (curX + pw + pad > pageSize) {
+                curX = pad;
+                curY += shelfH + pad;
+                shelfH = 0;
+            }
+            if (curY + ph + pad > pageSize) {
+                if (!allocPage()) return null;
+            }
+            Texture page = pages.get(pages.size() - 1);
+            page.draw(pm, curX, curY);
+            int ox = curX, oy = curY;
+            curX += pw + pad;
+            if (ph > shelfH) shelfH = ph;
+            outTex[0] = page;
+            return new int[]{ ox, oy };
+        }
+
+        private boolean allocPage() {
+            if (pages.size() >= maxPages) return false;
+            Texture t = new Texture(pageSize, pageSize, Pixmap.Format.RGBA8888);
+            t.setFilter(filter, filter);
+            pages.add(t);
+            curX = pad; curY = pad; shelfH = 0;
+            return true;
+        }
+
+        void dispose() {
+            for (int i = 0; i < pages.size(); i++) {
+                Texture t = pages.get(i);
+                if (t != null) t.dispose();
+            }
+            pages.clear();
+            curX = pad; curY = pad; shelfH = 0;
         }
     }
 
@@ -148,24 +204,15 @@ public final class LibGdxGfx implements Gfx {
                     int pw = pm.getWidth(), ph = pm.getHeight();
                     boolean packed = false;
                     if (pw > 0 && ph > 0 && pw <= MAX_ATLAS_SPRITE_DIM && ph <= MAX_ATLAS_SPRITE_DIM) {
-                        if (spritePacker == null) {
-                            spritePacker = new PixmapPacker(ATLAS_PAGE_SIZE, ATLAS_PAGE_SIZE, Pixmap.Format.RGBA8888, 2, true);
-                        }
-                        if (spritePacker.getPages().size < MAX_SPRITE_ATLAS_PAGES) {
-                            try {
-                                Rectangle rect = spritePacker.pack(file, pm);
-                                PixmapPacker.Page page = spritePacker.getPage(file);
-                                if (rect != null && page != null) {
-                                    page.updateTexture(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest, false);
-                                    Texture pageTex = page.getTexture();
-                                    if (pageTex != null) {
-                                        e = new AtlasEntry(pageTex, (int) rect.x, (int) rect.y, pw, ph, false);
-                                        packed = true;
-                                    }
-                                }
-                            } catch (Throwable packEx) {
-                                Gdx.app.error("MiniDayZ", "Sprite atlas pack fallback: " + file, packEx);
+                        try {
+                            Texture[] outTex = new Texture[1];
+                            int[] pos = spriteAtlas.pack(pm, outTex);
+                            if (pos != null && outTex[0] != null) {
+                                e = new AtlasEntry(outTex[0], pos[0], pos[1], pw, ph, false);
+                                packed = true;
                             }
+                        } catch (Throwable packEx) {
+                            Gdx.app.error("MiniDayZ", "Sprite atlas pack fallback: " + file, packEx);
                         }
                     }
                     if (!packed) {
@@ -673,26 +720,19 @@ public final class LibGdxGfx implements Gfx {
             try {
                 boolean packed = false;
                 if (pw > 0 && ph > 0 && pw <= ATLAS_PAGE_SIZE - 8 && ph <= ATLAS_PAGE_SIZE - 8) {
-                    if (textPacker != null && (textPacker.getPages().size > MAX_TEXT_ATLAS_PAGES || textCache.size() >= MAX_TEXT_CACHE)) {
-                        // Reset text atlas cleanly when full so dynamic HUD counters (e.g. FPS/time) never bloat VRAM
-                        for (TextTex old : textCache.values()) if (old != null && old.standalone && old.tex != null) old.tex.dispose();
-                        textCache.clear();
-                        textPacker.dispose();
-                        textPacker = null;
-                    }
-                    if (textPacker == null) {
-                        textPacker = new PixmapPacker(ATLAS_PAGE_SIZE, ATLAS_PAGE_SIZE, Pixmap.Format.RGBA8888, 2, false);
-                    }
                     try {
-                        Rectangle rect = textPacker.pack(key, pm);
-                        PixmapPacker.Page page = textPacker.getPage(key);
-                        if (rect != null && page != null) {
-                            page.updateTexture(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear, false);
-                            Texture pageTex = page.getTexture();
-                            if (pageTex != null) {
-                                tt = new TextTex(pageTex, (int) rect.x, (int) rect.y, pw, ph, false, m[0], sc, m[2]);
-                                packed = true;
-                            }
+                        Texture[] outTex = new Texture[1];
+                        int[] pos = textAtlas.pack(pm, outTex);
+                        if (pos == null && (textAtlas.isFull() || textCache.size() >= MAX_TEXT_CACHE)) {
+                            // Reset text atlas cleanly when full so dynamic HUD counters (e.g. FPS/time) never bloat VRAM
+                            for (TextTex old : textCache.values()) if (old != null && old.standalone && old.tex != null) old.tex.dispose();
+                            textCache.clear();
+                            textAtlas.dispose();
+                            pos = textAtlas.pack(pm, outTex);
+                        }
+                        if (pos != null && outTex[0] != null) {
+                            tt = new TextTex(outTex[0], pos[0], pos[1], pw, ph, false, m[0], sc, m[2]);
+                            packed = true;
                         }
                     } catch (Throwable packEx) {
                         Gdx.app.error("MiniDayZ", "Text atlas pack fallback", packEx);
@@ -730,11 +770,11 @@ public final class LibGdxGfx implements Gfx {
         if (layerFbo != null) { layerFbo.dispose(); layerFbo = null; fboW = fboH = 0; }
         if (whiteTex != null) { whiteTex.dispose(); whiteTex = null; }
         batch.dispose();
-        if (spritePacker != null) { spritePacker.dispose(); spritePacker = null; }
+        spriteAtlas.dispose();
         spriteEntries.clear();
         for (Texture t : textures.values()) { if (t != null) t.dispose(); }
         textures.clear();
-        if (textPacker != null) { textPacker.dispose(); textPacker = null; }
+        textAtlas.dispose();
         for (TextTex tt : textCache.values()) { if (tt != null && tt.standalone && tt.tex != null) tt.tex.dispose(); }
         textCache.clear();
     }
