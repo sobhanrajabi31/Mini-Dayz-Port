@@ -251,8 +251,24 @@ public final class Lib {
                 if (pt.container != null) e.syncContainer(pt);
                 return liveCount(pt) > 0; }
             case "system.cnds.Every": {
-                double[] st = condState.get(c); if (st == null) { st = new double[]{e.time + n(a[0])}; condState.put(c, st); }
-                if (e.time >= st[0]) { st[0] = e.time + n(a[0]); return true; } return false; }
+                double interval = n(a[0]);
+                boolean fastClock = (c.sid == 2416575007031327L);
+                // TEMP TEST ONLY (v1.2.8-test): 1 day (06:00-23:59) = 2 real min, 1 night (00:00-05:59) = 2 real min
+                if (fastClock) {
+                    int hrs = (int) Math.floor(Values.num(e.globals.get("Timer_Hours")));
+                    interval = (hrs >= 6) ? (120.0 / 1080.0) : (120.0 / 360.0);
+                }
+                double[] st = condState.get(c); if (st == null) { st = new double[]{e.time + interval}; condState.put(c, st); }
+                if (e.time >= st[0]) {
+                    if (fastClock) {
+                        st[0] += interval;
+                        if (st[0] < e.time - interval) st[0] = e.time;
+                    } else {
+                        st[0] = e.time + interval;
+                    }
+                    return true;
+                }
+                return false; }
             case "system.cnds.TriggerOnce": {
                 double[] st = condState.get(c); if (st == null) { st = new double[]{-10}; condState.put(c, st); }
                 boolean first = st[0] < e.tickCount - 1; st[0] = e.tickCount; return first; }
