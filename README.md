@@ -114,9 +114,11 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] **Stage 5 (`1.2.7`):** Full Construct 2 Particle System & Vehicle Physics Overhaul — All particle emitters (Molotov flames, grenade sparks, muzzle dust, airdrop smoke, car tire dirt & engine smoke) plus complete `Car` steering/drift-recovery fix (`angleClockwise`), true wall-normal bounce, obstacle smashing (`registerCollision`), live rotated vehicle solids, safe car-exit door placement, and driving UI/tree-sweep fixes
 - [x] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers), ultra-wide night/NVG coverage, zombie night OR-block & dawn/dusk vision fixes, and zero-delay Map Pad audio
 - [x] **Stage 7 (`1.2.9`):** Complete Android 7–16 (API 21–36) Compatibility — LibGDX `1.14.0`, AGP `8.9.1`, Gradle `8.11.1`, `compileSdk`/`targetSdk 36`, 16KB memory page-size `.so` compliance, Edge-to-Edge & Display Cutout (`WindowInsetsController`), Predictive Back (`OnBackInvokedCallback`), foldable/multi-window `configChanges`, Android 7–16 `AudioFocus`, and atomic save hardening
-- [ ] **Stage 8 (`1.2.10`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
-- [ ] **Stage 9 (`1.2.11`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
-- [ ] **Stage 10+ (`2.0.0+`):** New custom features, mechanics & cross-platform Windows PC build (mouse & keyboard) beyond 1.4.1
+- [x] **Stage 8 (Priority 1):** Project Skill for Concise, Zero-Slop Docs — Added `.agents/skills/concise-release-docs/SKILL.md` for all commits, `CHANGELOG.md`, `README.md`, tags, and release notes
+- [ ] **Stage 9 (Priority 2):** Repository Docs & Release Notes Overhaul — Rewrite all `CHANGELOG.md`, `README.md`, git tag, and GitHub Release descriptions using `concise-release-docs` without losing technical details
+- [ ] **Stage 10 (`1.2.10`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
+- [ ] **Stage 11 (`1.2.11`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
+- [ ] **Stage 12+ (`2.0.0+`):** New custom features, mechanics & cross-platform Windows PC build (mouse & keyboard) beyond 1.4.1
 
 ---
 
