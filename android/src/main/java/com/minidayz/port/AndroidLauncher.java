@@ -1,5 +1,6 @@
 package com.minidayz.port;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -191,6 +192,7 @@ public final class AndroidLauncher extends AndroidApplication {
     }
 
     /** Isolated API 28+ Display Cutout helper so ART verifier on Android 7 never loads API 28+ symbols. */
+    @TargetApi(30)
     private static final class Api28Cutout {
         static void enable(Window win) {
             WindowManager.LayoutParams lp = win.getAttributes();
@@ -203,6 +205,7 @@ public final class AndroidLauncher extends AndroidApplication {
     }
 
     /** Isolated API 30–36 WindowInsetsController helper for edge-to-edge immersive fullscreen. */
+    @TargetApi(30)
     private static final class Api30Insets {
         @SuppressWarnings("deprecation")
         static void hideBars(Window win) {
@@ -218,6 +221,7 @@ public final class AndroidLauncher extends AndroidApplication {
     }
 
     /** Isolated API 33–36 Predictive Back helper routing system back gestures directly to MiniDayZGame. */
+    @TargetApi(33)
     private static final class Api33Back {
         static Object register(Activity act, final MiniDayZGame game) {
             OnBackInvokedCallback cb = new OnBackInvokedCallback() {

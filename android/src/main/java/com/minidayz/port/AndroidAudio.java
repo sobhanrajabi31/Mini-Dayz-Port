@@ -1,5 +1,6 @@
 package com.minidayz.port;
 
+import android.annotation.TargetApi;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
@@ -113,6 +114,7 @@ final class AndroidAudio implements AudioOut {
         } catch (Exception ignored) { }
     }
 
+    @TargetApi(26)
     private static final class Api26Focus {
         static Object request(AudioManager am, AudioAttributes aa, AudioManager.OnAudioFocusChangeListener l) {
             AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
