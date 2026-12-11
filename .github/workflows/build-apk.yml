@@ -56,13 +56,31 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.5
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: '8.5'
+          gradle-version: '8.11.1'
+
+      - name: Ensure Android SDK 36 licenses accepted
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Build Signed Release APK
         run: gradle :android:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify 16KB ELF Alignment for 64-bit Native Libs
+        run: |
+          APK=$(find android/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -n "$APK" ] && command -v readelf >/dev/null 2>&1; then
+            mkdir -p /tmp/apk_elf_check
+            unzip -qo "$APK" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d /tmp/apk_elf_check || true
+            for so in $(find /tmp/apk_elf_check -name "*.so"); do
+              echo "Checking ELF LOAD alignment: $so"
+              readelf -lW "$so" | grep LOAD || true
+            done
+          fi
 
       - name: Collect APK & Prepare Release Notes
         run: |

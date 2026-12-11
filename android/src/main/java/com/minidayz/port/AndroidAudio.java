@@ -1,8 +1,11 @@
 package com.minidayz.port;
 
+import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
@@ -17,14 +20,18 @@ import java.util.Map;
 final class AndroidAudio implements AudioOut {
     private static final long LONG_FILE = 120 * 1024;                 // files bigger than this are streamed
     private final AssetManager assets;
+    private final AudioManager audioManager;
+    private final AudioAttributes audioAttrs;
     private final SoundPool pool;
+    private final AudioManager.OnAudioFocusChangeListener focusListener;
+    private Object focusRequestToken;
     private final Map<String, Integer> soundIds = new HashMap<String, Integer>();
     private final Map<Integer, Boolean> loaded = new HashMap<Integer, Boolean>();
     private final Map<String, Long> durations = new HashMap<String, Long>();
     private final Map<String, Boolean> missing = new HashMap<String, Boolean>();
     private final Map<Long, H> handles = new HashMap<Long, H>();
     private final List<H> waitingForLoad = new ArrayList<H>();
-    private long nextHandle = 1; private double master = 1; private boolean silent, suspended;
+    private long nextHandle = 1; private double master = 1, focusScale = 1; private boolean silent, suspended, focusLost;
 
     private static final class H {
         long id; String name; boolean loop, paused, started, completed, stopped, mpReady;
@@ -34,13 +41,19 @@ final class AndroidAudio implements AudioOut {
         MediaPlayer mp;
     }
 
-    AndroidAudio(AssetManager am) {
-        assets = am;
-        AudioAttributes aa = new AudioAttributes.Builder()
+    AndroidAudio(Context ctx) {
+        assets = ctx.getAssets();
+        audioManager = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        audioAttrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
-        pool = new SoundPool.Builder().setMaxStreams(32).setAudioAttributes(aa).build();
+        focusListener = new AudioManager.OnAudioFocusChangeListener() {
+            @Override public void onAudioFocusChange(int change) {
+                onFocusChanged(change);
+            }
+        };
+        pool = new SoundPool.Builder().setMaxStreams(32).setAudioAttributes(audioAttrs).build();
         pool.setOnLoadCompleteListener(new SoundPool.OnLoadCompleteListener() {
             @Override public void onLoadComplete(SoundPool sp, int sampleId, int status) {
                 synchronized (AndroidAudio.this) {
@@ -55,7 +68,63 @@ final class AndroidAudio implements AudioOut {
                 }
             }
         });
+        requestAudioFocus();
         preloadUiSounds("pad_open", "pad_page", "geardrop1", "geardrop2");
+    }
+
+    private synchronized void onFocusChanged(int change) {
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            focusLost = true;
+            focusScale = 0.0;
+        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            focusLost = false;
+            focusScale = 0.25;
+        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
+            focusLost = false;
+            focusScale = 1.0;
+        }
+        refreshAll();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                focusRequestToken = Api26Focus.request(audioManager, audioAttrs, focusListener);
+            } else {
+                audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequestToken != null) {
+                    Api26Focus.abandon(audioManager, focusRequestToken);
+                    focusRequestToken = null;
+                }
+            } else {
+                audioManager.abandonAudioFocus(focusListener);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private static final class Api26Focus {
+        static Object request(AudioManager am, AudioAttributes aa, AudioManager.OnAudioFocusChangeListener l) {
+            AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(aa)
+                    .setOnAudioFocusChangeListener(l)
+                    .build();
+            am.requestAudioFocus(req);
+            return req;
+        }
+        static void abandon(AudioManager am, Object token) {
+            if (token instanceof AudioFocusRequest) am.abandonAudioFocusRequest((AudioFocusRequest) token);
+        }
     }
 
     /** Warms frequently used short UI sounds into SoundPool at startup so the first tap has zero decode latency. */
@@ -96,7 +165,7 @@ final class AndroidAudio implements AudioOut {
     }
 
     private float baseVol(H h) {
-        return (float) Math.max(0.0, Math.min(1.0, h.gain * master * (silent || suspended ? 0.0 : 1.0)));
+        return (float) Math.max(0.0, Math.min(1.0, h.gain * master * focusScale * (silent || suspended || focusLost ? 0.0 : 1.0)));
     }
 
     /** Equal-power-like stereo balance with 18% crossfeed for natural headphone & speaker listening. */
@@ -191,6 +260,7 @@ final class AndroidAudio implements AudioOut {
         try {
             AssetFileDescriptor fd = assets.openFd("media/" + h.name + ".ogg");
             MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(audioAttrs);
             mp.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
             fd.close();
             mp.setLooping(h.loop);
@@ -328,6 +398,15 @@ final class AndroidAudio implements AudioOut {
     /** Called when the app goes to the background / returns. */
     synchronized void suspend(boolean on) {
         suspended = on;
+        if (on) {
+            abandonAudioFocus();
+            try { pool.autoPause(); } catch (Exception ignored) { }
+        } else {
+            focusLost = false;
+            focusScale = 1.0;
+            requestAudioFocus();
+            try { pool.autoResume(); } catch (Exception ignored) { }
+        }
         refreshAll();
         for (H h : handles.values()) {
             if (h.mp != null) {
@@ -344,5 +423,5 @@ final class AndroidAudio implements AudioOut {
         }
     }
 
-    synchronized void release() { stopAll(); pool.release(); }
+    synchronized void release() { abandonAudioFocus(); stopAll(); pool.release(); }
 }

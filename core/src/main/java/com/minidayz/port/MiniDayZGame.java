@@ -31,10 +31,21 @@ public final class MiniDayZGame extends ApplicationAdapter {
     private volatile String loadError;
     private volatile boolean ready, running, paused;
     private float unit = 1f;
+    private long lastBackMs;
     private Thread gameThread;
 
     public MiniDayZGame(PlatformBridge bridge) {
         this.bridge = bridge;
+    }
+
+    /** Routes Android 13-16 OnBackInvokedCallback and LibGDX BACK/ESCAPE key events into Engine.backButton() with debounce. */
+    public void handleSystemBack() {
+        long now = System.currentTimeMillis();
+        if (now - lastBackMs < 120L) return;
+        lastBackMs = now;
+        inputQueue.add(new Runnable() {
+            @Override public void run() { if (engine != null) engine.backButton(); }
+        });
     }
 
     private String readAssetText(String path) {
@@ -55,7 +66,7 @@ public final class MiniDayZGame extends ApplicationAdapter {
         Gdx.input.setInputProcessor(new InputAdapter() {
             @Override public boolean keyDown(int keycode) {
                 if (keycode == Input.Keys.BACK || keycode == Input.Keys.ESCAPE) {
-                    inputQueue.add(new Runnable() { public void run() { if (engine != null) engine.backButton(); } });
+                    handleSystemBack();
                     return true;
                 }
                 return false;
@@ -179,6 +190,7 @@ public final class MiniDayZGame extends ApplicationAdapter {
     }
 
     @Override public void resize(int width, int height) {
+        if (width <= 0 || height <= 0) return;
         final double vw = width / (double) unit;
         final double vh = height / (double) unit;
         inputQueue.add(new Runnable() {
@@ -191,6 +203,7 @@ public final class MiniDayZGame extends ApplicationAdapter {
     @Override public void render() {
         int w = Gdx.graphics.getWidth();
         int h = Gdx.graphics.getHeight();
+        if (w <= 0 || h <= 0) return;
         if (!ready) {
             Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
             Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);

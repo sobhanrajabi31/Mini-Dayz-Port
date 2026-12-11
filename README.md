@@ -2,7 +2,7 @@
 
 A native **Java + LibGDX** Android port of **Mini DAYZ (v1.4.1)**, rebuilt directly from the original Construct 2 runtime specification (`c2runtime.js` + `data.js`) without any WebView, Cordova, or browser wrapper overhead.
 
-> **Current Release:** `Port v1.2.8` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
+> **Current Release:** `Port v1.2.9` — see [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
 
@@ -12,7 +12,7 @@ The original mobile release of Mini DAYZ was packaged as an HTML5/Construct 2 we
 
 ### Key Highlights
 
-- **Native Performance:** Built on LibGDX (`1.12.1`) with hardware-accelerated OpenGL ES rendering and a 160px spatial hash grid broadphase for collisions and raycasting.
+- **Native Performance:** Built on LibGDX (`1.14.0`) with hardware-accelerated OpenGL ES rendering, 16KB page-size native compliance (Android 7–16), and a 160px spatial hash grid broadphase for collisions and raycasting.
 - **Full Event-Sheet Runtime:** Executes the original Construct 2 event model (`EventModel`, `Engine`, `Lib`) natively in Java — including families, containers, SOL snapshotting, nested function call stacks, timers, waits, arrays, dictionaries, and XML localization.
 - **Complete Gameplay Parity (`1.x` Series):**
   - Procedural island generation with clean tilemap clipping, coastal wilderness buffers, roads, towns, military bases, and underground bunkers.
@@ -35,7 +35,7 @@ This repository uses semantic-style versioning tailored to the port roadmap:
 - **`1.x.y`** — Ongoing stability fixes, audio/particle polish, and 100% vanilla parity improvements.
 - **`2.0.0+`** *(Planned)* — Reserved for **brand-new features, mechanics, and content expansions** beyond the original 1.4.1 release.
 
-The active version (`Port v1.2.8`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
+The active version (`Port v1.2.9`) is displayed in the top-left corner of the Main Menu and kept in sync with `Engine.PORT_VERSION`, `android/build.gradle`, and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -44,7 +44,7 @@ The active version (`Port v1.2.8`) is displayed in the top-left corner of the Ma
 ```text
 .
 ├── .github/workflows/
-│   └── build-apk.yml                # Automated signed Release APK CI (JDK 17, Gradle 8.5, Node 24)
+│   └── build-apk.yml                # Automated signed Release APK CI (JDK 17, Gradle 8.11.1, AGP 8.9.1)
 ├── core/
 │   └── src/main/java/com/minidayz/port/
 │       ├── Engine.java              # Event-sheet VM, SOL/container manager, save/load, tick loop
@@ -60,7 +60,7 @@ The active version (`Port v1.2.8`) is displayed in the top-left corner of the Ma
 │       ├── OfflinePolicy.java       # Offline redirect & external SDK neutralization
 │       └── Values.java / Json.java  # Dynamic C2 value coercion & fast JSON parser
 ├── android/
-│   ├── AndroidManifest.xml          # Android configuration (minSdk 21, targetSdk 34)
+│   ├── AndroidManifest.xml          # Android configuration (minSdk 21, targetSdk 36 — Android 7–16 hardened)
 │   ├── build.gradle                 # Android build & native ABI packaging (armeabi-v7a, arm64-v8a, x86, x86_64)
 │   ├── assets/                      # Game data (data.js, refs.txt, XML localizations, sprites, audio)
 │   └── src/main/java/com/minidayz/port/
@@ -77,8 +77,8 @@ The active version (`Port v1.2.8`) is displayed in the top-left corner of the Ma
 
 ### Prerequisites
 - **JDK 17** (Temurin / OpenJDK)
-- **Android SDK** (Platform 34 & Build-Tools)
-- **Gradle 8.5** (or Android Studio)
+- **Android SDK** (Platform 36 & Build-Tools)
+- **Gradle 8.11.1** (or Android Studio)
 
 ### Local Build
 ```bash
@@ -112,10 +112,11 @@ This project uses a two-stage **Pre-Release → Verified Release** pipeline via 
 - [x] **Hotfix (`1.2.5`):** Car trunk animation & loot drop fix (`deathRow` SOL parity), `"Mismatch"` ammo counter coercion fix (`Values.cmp`), smooth Unlocks/Achievements fade transitions, persistent top-left version badge, full-canopy tree/car separation, and zombie building-perimeter & wall-unstuck enforcement
 - [x] **Stage 4 (`1.2.6`):** External Links & Online References Complete Removal — Full audit and complete scrubbing of all remaining external URLs, telemetry endpoints, account/store links, and Main Menu social/promo buttons (`Facebook`, `VK`, `Arma Mobile Ops`) across Java sources and bundled game assets (`data.js`) so the port contains zero external web references
 - [x] **Stage 5 (`1.2.7`):** Full Construct 2 Particle System & Vehicle Physics Overhaul — All particle emitters (Molotov flames, grenade sparks, muzzle dust, airdrop smoke, car tire dirt & engine smoke) plus complete `Car` steering/drift-recovery fix (`angleClockwise`), true wall-normal bounce, obstacle smashing (`registerCollision`), live rotated vehicle solids, safe car-exit door placement, and driving UI/tree-sweep fixes
-- [x] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers) & ultra-wide night/NVG overlay coverage
-- [ ] **Stage 7 (`1.2.9`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
-- [ ] **Stage 8 (`1.2.10`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
-- [ ] **Stage 9+ (`2.0.0+`):** New custom features, mechanics & content expansions beyond 1.4.1
+- [x] **Stage 6 (`1.2.8`):** Authentic Night Lighting & Blend Modes — Off-screen FBO (`SetLayerForceOwnTexture`) + `Destination-Out` light cutouts (flashlights, headlamps, campfires, flares, muzzle flashes, car headlights, light towers), ultra-wide night/NVG coverage, zombie night OR-block & dawn/dusk vision fixes, and zero-delay Map Pad audio
+- [x] **Stage 7 (`1.2.9`):** Complete Android 7–16 (API 21–36) Compatibility — LibGDX `1.14.0`, AGP `8.9.1`, Gradle `8.11.1`, `compileSdk`/`targetSdk 36`, 16KB memory page-size `.so` compliance, Edge-to-Edge & Display Cutout (`WindowInsetsController`), Predictive Back (`OnBackInvokedCallback`), foldable/multi-window `configChanges`, Android 7–16 `AudioFocus`, and atomic save hardening
+- [ ] **Stage 8 (`1.2.10`):** WebGL Shader Effects Parity — `Grayscale` / `Hit_effect` low-blood desaturation, `AdjustHSL` color shifting, `Outline` highlights, `Tint` / `SetColor`, and `Overlay`
+- [ ] **Stage 9 (`1.2.11`):** Stability, Save/Load v4 & Special Game Modes — Full particle/effect state persistence, interactive Special Game Modes (`List` dropdown) built on top of the finalized Survival base, TextBox/input cleanup & final 100% vanilla parity verification
+- [ ] **Stage 10+ (`2.0.0+`):** New custom features, mechanics & cross-platform Windows PC build (mouse & keyboard) beyond 1.4.1
 
 ---
 

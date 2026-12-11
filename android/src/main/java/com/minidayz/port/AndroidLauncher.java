@@ -1,9 +1,17 @@
 package com.minidayz.port;
 
+import android.app.Activity;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import com.badlogic.gdx.backends.android.AndroidApplication;
 import com.badlogic.gdx.backends.android.AndroidApplicationConfiguration;
 import com.badlogic.gdx.graphics.Pixmap;
@@ -14,17 +22,35 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * Android launcher hardened for Android 5.0–16 (API 21–36, covering Android 7–16):
+ * - Display cutout (notch / punch-hole) full-bleed rendering (API 28+)
+ * - Modern WindowInsetsController edge-to-edge immersive mode (API 30–36) + sticky immersive fallback (API 21–29)
+ * - Predictive Back gesture routing via OnBackInvokedCallback (API 33–36)
+ * - Safe atomic save replacement across all OEM filesystems
+ */
 public final class AndroidLauncher extends AndroidApplication {
     private AndroidAudio androidAudio;
+    private MiniDayZGame game;
+    private Object backInvokedCallback;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Window win = getWindow();
+        if (win != null) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 28) Api28Cutout.enable(win);
+            if (Build.VERSION.SDK_INT < 30) {
+                @SuppressWarnings("deprecation")
+                int fsFlag = WindowManager.LayoutParams.FLAG_FULLSCREEN;
+                win.addFlags(fsFlag);
+            }
+        }
 
         final float density = getResources().getDisplayMetrics().density;
         final SharedPreferences sp = getSharedPreferences("minidayz_save", MODE_PRIVATE);
         final AndroidTextRasterizer rasterizer = new AndroidTextRasterizer(density);
-        androidAudio = new AndroidAudio(getAssets());
+        androidAudio = new AndroidAudio(this);
 
         final Lib.Persist persist = new Lib.Persist() {
             @Override public Map<String, String> all() {
@@ -44,13 +70,29 @@ public final class AndroidLauncher extends AndroidApplication {
                 return new File(getFilesDir(), "state_" + slot.replaceAll("[^A-Za-z0-9_]", "_") + ".bin");
             }
             @Override public void put(String slot, byte[] data) {
+                File dst = slotFile(slot);
+                File tmp = new File(getFilesDir(), dst.getName() + ".tmp");
                 try {
-                    File tmp = new File(getFilesDir(), "state.tmp");
                     FileOutputStream o = new FileOutputStream(tmp);
-                    o.write(data);
-                    o.getFD().sync();
-                    o.close();
-                    tmp.renameTo(slotFile(slot));
+                    try {
+                        o.write(data);
+                        o.getFD().sync();
+                    } finally {
+                        o.close();
+                    }
+                    if (!tmp.renameTo(dst)) {
+                        if (dst.exists()) dst.delete();
+                        if (!tmp.renameTo(dst)) {
+                            FileOutputStream direct = new FileOutputStream(dst);
+                            try {
+                                direct.write(data);
+                                direct.getFD().sync();
+                            } finally {
+                                direct.close();
+                            }
+                            tmp.delete();
+                        }
+                    }
                 } catch (IOException ex) {
                     Log.e("MiniDayZ", "save failed", ex);
                 }
@@ -60,15 +102,18 @@ public final class AndroidLauncher extends AndroidApplication {
                 if (!f.exists()) return null;
                 try {
                     FileInputStream in = new FileInputStream(f);
-                    byte[] b = new byte[(int) f.length()];
-                    int n = 0;
-                    while (n < b.length) {
-                        int r = in.read(b, n, b.length - n);
-                        if (r < 0) break;
-                        n += r;
+                    try {
+                        byte[] b = new byte[(int) f.length()];
+                        int n = 0;
+                        while (n < b.length) {
+                            int r = in.read(b, n, b.length - n);
+                            if (r < 0) break;
+                            n += r;
+                        }
+                        return b;
+                    } finally {
+                        in.close();
                     }
-                    in.close();
-                    return b;
                 } catch (IOException ex) {
                     return null;
                 }
@@ -98,6 +143,96 @@ public final class AndroidLauncher extends AndroidApplication {
         config.useImmersiveMode = true;
         config.useWakelock = false; // FLAG_KEEP_SCREEN_ON is used instead (zero permissions required)
         config.disableAudio = true; // AndroidAudio handles SoundPool + MediaPlayer directly
-        initialize(new MiniDayZGame(bridge), config);
+        game = new MiniDayZGame(bridge);
+        initialize(game, config);
+
+        applyImmersiveSystemUi();
+        if (Build.VERSION.SDK_INT >= 33) {
+            backInvokedCallback = Api33Back.register(this, game);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersiveSystemUi();
+    }
+
+    @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback != null) {
+            Api33Back.unregister(this, backInvokedCallback);
+            backInvokedCallback = null;
+        }
+        super.onDestroy();
+    }
+
+    private void applyImmersiveSystemUi() {
+        Window win = getWindow();
+        if (win == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Api30Insets.hideBars(win);
+            } else {
+                hideBarsLegacy(win);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void hideBarsLegacy(Window win) {
+        View decor = win.getDecorView();
+        if (decor == null) return;
+        decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    /** Isolated API 28+ Display Cutout helper so ART verifier on Android 7 never loads API 28+ symbols. */
+    private static final class Api28Cutout {
+        static void enable(Window win) {
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp == null) return;
+            lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            win.setAttributes(lp);
+        }
+    }
+
+    /** Isolated API 30–36 WindowInsetsController helper for edge-to-edge immersive fullscreen. */
+    private static final class Api30Insets {
+        @SuppressWarnings("deprecation")
+        static void hideBars(Window win) {
+            if (Build.VERSION.SDK_INT < 35) {
+                win.setDecorFitsSystemWindows(false);
+            }
+            WindowInsetsController ctrl = win.getInsetsController();
+            if (ctrl != null) {
+                ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        }
+    }
+
+    /** Isolated API 33–36 Predictive Back helper routing system back gestures directly to MiniDayZGame. */
+    private static final class Api33Back {
+        static Object register(Activity act, final MiniDayZGame game) {
+            OnBackInvokedCallback cb = new OnBackInvokedCallback() {
+                @Override public void onBackInvoked() {
+                    if (game != null) game.handleSystemBack();
+                }
+            };
+            act.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+            return cb;
+        }
+        static void unregister(Activity act, Object cb) {
+            if (cb instanceof OnBackInvokedCallback) {
+                act.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) cb);
+            }
+        }
     }
 }
