@@ -1780,9 +1780,18 @@ public final class Lib {
         return p;
     }
     /** Collision polygon of an instance in world coordinates (x,y pairs): the frame's polygon scaled to the object size, rotated and moved to the origin; a box when the frame has none. */
-    private static double[] worldPoly(GameData.Inst i) {
+    private double[] worldPoly(GameData.Inst i) {
         // Align narrow pole/tree solid bases (t336 f10/f23/f27) with visual trunk/pole bottoms so player's 30x30 feet do not poke below them from above
         if (i.type.index == 336 && i.angle == 0) {
+            if (i.frame == 25 && i.vars != null && i.vars.length > 0) {
+                GameData.Inst owner = e.byUid((int) Values.num(i.vars[0]));
+                if (owner != null && !owner.dead && owner.type.index == 560) {
+                    if (owner.frame == 1) {
+                        return new double[]{owner.x - 10, owner.y - 28, owner.x + 3, owner.y - 28, owner.x + 3, owner.y + 30, owner.x - 10, owner.y + 30};
+                    }
+                    return new double[]{owner.x - 25, owner.y - 8, owner.x + 26, owner.y - 8, owner.x + 26, owner.y + 11, owner.x - 25, owner.y + 11};
+                }
+            }
             if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
             if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
             if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
@@ -1899,7 +1908,7 @@ public final class Lib {
     private static double[] playerCombatPoly(GameData.Inst p) {
         return new double[]{p.x - 8, p.y - 11, p.x + 8, p.y - 11, p.x + 8, p.y + 11, p.x - 8, p.y + 11};
     }
-    static boolean overlaps(GameData.Inst a, GameData.Inst b) {
+    boolean overlaps(GameData.Inst a, GameData.Inst b) {
         if (!a.collisionsEnabled || !b.collisionsEnabled) return false;
         double dx = b.x - a.x, dy = b.y - a.y;
         double rr = Math.abs(a.w) + Math.abs(a.h) + Math.abs(b.w) + Math.abs(b.h);

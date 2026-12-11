@@ -34,8 +34,8 @@ public final class LibGdxGfx implements Gfx {
     private final OrthographicCamera camera = new OrthographicCamera();
     private final Map<String, Texture> textures = new HashMap<String, Texture>();
     private final Map<String, AtlasEntry> spriteEntries = new HashMap<String, AtlasEntry>();
-    private final ShelfAtlas spriteAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_SPRITE_ATLAS_PAGES, 2, Texture.TextureFilter.Nearest);
-    private final ShelfAtlas textAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_TEXT_ATLAS_PAGES, 2, Texture.TextureFilter.Linear);
+    private final ShelfAtlas spriteAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_SPRITE_ATLAS_PAGES, 2, Texture.TextureFilter.Nearest, true);
+    private final ShelfAtlas textAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_TEXT_ATLAS_PAGES, 2, Texture.TextureFilter.Linear, false);
     private final double[][] layerStack = new double[16][7];
     private int stackTop;
 
@@ -52,11 +52,13 @@ public final class LibGdxGfx implements Gfx {
     private static final class ShelfAtlas {
         final int pageSize, maxPages, pad;
         final Texture.TextureFilter filter;
+        final boolean duplicateBorder;
         final List<Texture> pages = new ArrayList<Texture>();
         int curX, curY, shelfH;
 
-        ShelfAtlas(int pageSize, int maxPages, int pad, Texture.TextureFilter filter) {
+        ShelfAtlas(int pageSize, int maxPages, int pad, Texture.TextureFilter filter, boolean duplicateBorder) {
             this.pageSize = pageSize; this.maxPages = maxPages; this.pad = pad; this.filter = filter;
+            this.duplicateBorder = duplicateBorder;
             this.curX = pad; this.curY = pad;
         }
 
@@ -77,7 +79,30 @@ public final class LibGdxGfx implements Gfx {
                 if (!allocPage()) return null;
             }
             Texture page = pages.get(pages.size() - 1);
-            page.draw(pm, curX, curY);
+            if (duplicateBorder) {
+                // Convert any RGB888/non-RGBA8888 Pixmap (e.g. indexed PNGs without tRNS) to RGBA8888 AND extrude 1px borders to prevent sub-pixel edge bleed
+                Pixmap src = new Pixmap(pw + 2, ph + 2, Pixmap.Format.RGBA8888);
+                src.setBlending(Pixmap.Blending.None);
+                src.drawPixmap(pm, 0, 0, pw, ph, 1, 1, pw, ph);
+                src.drawPixmap(pm, 0, 0, pw, 1, 1, 0, pw, 1);
+                src.drawPixmap(pm, 0, ph - 1, pw, 1, 1, ph + 1, pw, 1);
+                src.drawPixmap(pm, 0, 0, 1, ph, 0, 1, 1, ph);
+                src.drawPixmap(pm, pw - 1, 0, 1, ph, pw + 1, 1, 1, ph);
+                src.drawPixmap(pm, 0, 0, 1, 1, 0, 0, 1, 1);
+                src.drawPixmap(pm, pw - 1, 0, 1, 1, pw + 1, 0, 1, 1);
+                src.drawPixmap(pm, 0, ph - 1, 1, 1, 0, ph + 1, 1, 1);
+                src.drawPixmap(pm, pw - 1, ph - 1, 1, 1, pw + 1, ph + 1, 1, 1);
+                page.draw(src, curX - 1, curY - 1);
+                src.dispose();
+            } else if (pm.getFormat() != Pixmap.Format.RGBA8888) {
+                Pixmap src = new Pixmap(pw, ph, Pixmap.Format.RGBA8888);
+                src.setBlending(Pixmap.Blending.None);
+                src.drawPixmap(pm, 0, 0, pw, ph, 0, 0, pw, ph);
+                page.draw(src, curX, curY);
+                src.dispose();
+            } else {
+                page.draw(pm, curX, curY);
+            }
             int ox = curX, oy = curY;
             curX += pw + pad;
             if (ph > shelfH) shelfH = ph;
@@ -572,20 +597,6 @@ public final class LibGdxGfx implements Gfx {
         } finally {
             resumeBatchAfterUpload(wasOpen);
         }
-    }
-
-    @Override public int lastDrawCalls() { return lastDrawCalls; }
-
-    @Override public void fillRect(double x, double y, double w, double h, int argb) {
-        if (w <= 0 || h <= 0) return;
-        float a = ((argb >>> 24) & 0xFF) / 255f;
-        if (a <= 0.001f) return;
-        ensureWhiteTex();
-        float r = ((argb >> 16) & 0xFF) / 255f;
-        float g = ((argb >> 8) & 0xFF) / 255f;
-        float b = (argb & 0xFF) / 255f;
-        batch.setColor(r, g, b, a);
-        batch.draw(whiteTex, (float) x, (float) y, (float) w, (float) h);
     }
 
     /** Draws a compact translucent performance overlay in layout units (called only when Show FPS is enabled). */

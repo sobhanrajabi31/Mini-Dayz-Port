@@ -21,7 +21,6 @@ public final class Engine {
     public interface Assets { String readText(String path); }
     public Assets assets;
     public Runnable onExit;
-    public Runnable onBenchmark;
     public void requestExit() { if (onExit != null) onExit.run(); }
     public void backButton() {
         if (layout != null && layout.name.equals("Menu") && isMenuOverlayVisible() && Values.num(globals.get("switching")) == 0) {
@@ -39,7 +38,6 @@ public final class Engine {
     /** Port build revision displayed on the Main Menu (incremented with every update). */
     public static final String PORT_VERSION = "1.2.10";
     public static final int BTN_SHOW_FPS = 9901;
-    public static final int BTN_BENCHMARK = 9902;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
     public volatile boolean showFps;
@@ -69,15 +67,16 @@ public final class Engine {
     private boolean[] groupActive = new boolean[128];
     private boolean[] groupInitArr = new boolean[128];
     private int groupCount;
-    private GameData.Layer lyBuildings, lyBuildingsBg, lyItemsOnGround, lyRain, lyGuiElements, lyMenuElements, lyUpdateElements, lyAchieves, lyTest;
+    private GameData.Layer lyBuildings, lyBuildingsBg, lyBuildingsBaseTop, lyItemsOnGround, lyRain, lyGuiElements, lyMenuElements, lyUpdateElements, lyAchieves, lyTest;
     private void cacheLayoutLayers() {
-        lyBuildings = lyBuildingsBg = lyItemsOnGround = lyRain = lyGuiElements = lyMenuElements = lyUpdateElements = lyAchieves = lyTest = null;
+        lyBuildings = lyBuildingsBg = lyBuildingsBaseTop = lyItemsOnGround = lyRain = lyGuiElements = lyMenuElements = lyUpdateElements = lyAchieves = lyTest = null;
         if (layout == null) return;
         for (int k = 0, n = layout.layers.size(); k < n; k++) {
             GameData.Layer l = layout.layers.get(k);
             String nm = l.name;
             if (nm.equalsIgnoreCase("Buildings")) lyBuildings = l;
             else if (nm.equalsIgnoreCase("Buildings_bg")) lyBuildingsBg = l;
+            else if (nm.equalsIgnoreCase("Buildings_base_top")) lyBuildingsBaseTop = l;
             else if (nm.equalsIgnoreCase("items_on_ground")) lyItemsOnGround = l;
             else if (nm.equalsIgnoreCase("Rain")) lyRain = l;
             else if (nm.equalsIgnoreCase("GUI_elements")) lyGuiElements = l;
@@ -181,8 +180,6 @@ public final class Engine {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
             if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
                 padPageLoaded = true;
-            } else if (layout != null && layout.name.equals("Menu") && "menu_draw_main".equalsIgnoreCase(name)) {
-                injectMenuBenchmarkButton();
             } else if (layout != null && layout.name.equals("Menu") && "menu_draw_options".equalsIgnoreCase(name)) {
                 injectMenuShowFpsButton();
             } else if (inPlayLayout && "Options".equalsIgnoreCase(name)) {
@@ -209,7 +206,7 @@ public final class Engine {
     public void touchDown(int id, double sx, double sy) {
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
-        // Handle native Show FPS & Benchmark buttons on Menu and In-Game Pause/Options
+        // Handle native Show FPS toggle button in Main Menu Options and In-Game Pause/Options
         if (layout != null && data.types.size() > 623) {
             List<GameData.Inst> fpsBtns = data.types.get(623).live;
             for (int k = 0; k < fpsBtns.size(); k++) {
@@ -219,12 +216,6 @@ public final class Engine {
                 if (bid == BTN_SHOW_FPS && hit(b, sx, sy)) {
                     toggleShowFps();
                     t.tap = false;
-                    return;
-                }
-                if (bid == BTN_BENCHMARK && layout.name.equals("Menu") && !isMenuOverlayVisible() && hit(b, sx, sy)) {
-                    lib.playSimpleSound("pad_page", -2.5);
-                    t.tap = false;
-                    if (onBenchmark != null) onBenchmark.run();
                     return;
                 }
             }
@@ -409,6 +400,8 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
+        sweptTrees.clear();
+        sweptBushes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
             if (!zi.dead && isZombieEye(zi.type.index)) seenZedEyes.add(zi.uid);
@@ -725,7 +718,7 @@ public final class Engine {
                 if (dt.dead || dt.layer != achLy) continue;
                 dt.w = Math.min(520.0, aw - 48.0);
                 dt.x = cx;
-                dt.y = inChars ? (cy + 44.0) : (cy + 50.0);
+                dt.y = inChars ? (cy + 48.0) : (cy + 50.0);
                 dt.halign = 1;
             }
             // Center Select/Current button (t623 v0==228), align its label (t408 v0==1) to exact ImagePoint 1, and enforce Current disabled lock
@@ -740,7 +733,7 @@ public final class Engine {
             int equippedSkin = (int) Values.num(globals.get("Player_skin_type"));
             List<GameData.Inst> btns = data.types.get(623).live;
             GameData.Inst selectBtn = null;
-            double btnY = Math.min(cy + 102.0, (abr[1] - 48.0) - 26.0);
+            double btnY = Math.min(inChars ? (cy + 104.0) : (cy + 102.0), (abr[1] - 48.0) - (inChars ? 24.0 : 26.0));
             for (int k = 0; k < btns.size(); k++) {
                 GameData.Inst b = btns.get(k);
                 if (!b.dead && b.layer == achLy && b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
@@ -828,7 +821,7 @@ public final class Engine {
                 }
                 if (liveFrames >= 10 && strip != null && !unlocksCharsAligned) {
                     double targetLeft = atl[0] + 68.0;
-                    double targetY = Math.max(atl[1] + 54.0, cy - 76.0);
+                    double targetY = Math.max(atl[1] + 110.0, cy - 36.0);
                     double dx = targetLeft - minX;
                     double dy = targetY - (sumY / liveFrames);
                     for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
@@ -1121,7 +1114,7 @@ public final class Engine {
             if (it.dead || (isMap && it.y < -400)) continue;
             double d = Math.hypot(it.x - px, it.y - py);
             if (d > 100.0 || d >= bestDist) continue;
-            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 5; }
+            if (lib.hasLosTo(pb, "interactor", it) || lib.overlaps(pcb, it)) { bestDist = d; bestAction = 5; }
         }
         // 6: ground gear/weapon item (t909: v0==0 && v5<=0)
         List<GameData.Inst> l909 = data.types.get(909).live;
@@ -1131,7 +1124,7 @@ public final class Engine {
             if (it.vars == null || it.vars.length <= 5 || Values.num(it.vars[0]) != 0 || Values.num(it.vars[5]) > 0) continue;
             double d = Math.hypot(it.x - px, it.y - py);
             if (d > 100.0 || d >= bestDist) continue;
-            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 6; }
+            if (lib.hasLosTo(pb, "interactor", it) || lib.overlaps(pcb, it)) { bestDist = d; bestAction = 6; }
         }
         // 1: bunker / boat / special interact (t940 — nearest t940 overall must have v1!=0 to match t505 tap's PickDistance)
         GameData.Inst near940 = null; double near940D = Double.MAX_VALUE;
@@ -1170,7 +1163,7 @@ public final class Engine {
             if (d < near232D) { near232D = d; near232 = it; }
         }
         if (near232 != null && near232D <= 55.0 && near232D < bestDist
-                && (lib.hasLosTo(pb, "interactor", near232) || Lib.overlaps(pcb, near232))) {
+                && (lib.hasLosTo(pb, "interactor", near232) || lib.overlaps(pcb, near232))) {
             bestDist = near232D; bestAction = 3; bestTrunk = near232;
         }
         // 4: waterpump (t435)
@@ -1196,7 +1189,7 @@ public final class Engine {
             if (d < near854D) { near854D = d; near854 = it; }
         }
         if (near854 != null && near854D <= 100.0 && near854D < bestDist
-                && (lib.hasLosTo(pb, "interactor", near854) || Lib.overlaps(pcb, near854))) {
+                && (lib.hasLosTo(pb, "interactor", near854) || lib.overlaps(pcb, near854))) {
             bestDist = near854D; bestAction = 8;
         }
         // 7: chop tree (t336 frame 10, only when holding an axe: pcb.v3==0 && (pcb.v4==1 || pcb.v4==5))
@@ -1335,7 +1328,7 @@ public final class Engine {
         }
     }
 
-    /** Vertically centers the active Main Menu or sub-menu (logo + buttons + paired labels/badges) cleanly within the usable viewport above the 48px copyright bar. */
+    /** Locks the Mini DAYZ logo (t404) cleanly in the top sky/city header and vertically centers the active menu button stack in the open band above the 48px copyright bar. */
     private void centerMenuScreen(GameData.Layer menuElLy, GameData.Layer ul, GameData.Layer testLy) {
         if (layout == null || !layout.name.equals("Menu")) return;
         // Identify which layer holds the currently active menu buttons (menu_elements for normal menus, test for menu_draw_stick)
@@ -1362,9 +1355,6 @@ public final class Engine {
 
         double[] tl = screenToLayer(btnLy, 0, 0);
         double[] br = screenToLayer(btnLy, viewW, viewH);
-        double usableTop = tl[1] + 10.0;
-        double usableBot = br[1] - 48.0; // leave exact clearance above the 48px black copyright footer
-        double usableH = Math.max(120.0, usableBot - usableTop);
 
         // Check if the Mini DAYZ title logo (t404) is visible and stationary (not mid-slide during from_loader / loader_pic_setup)
         GameData.Inst logo = null;
@@ -1379,7 +1369,20 @@ public final class Engine {
             }
         }
 
-        // Pair each button with its label (t408) and any unlock notification badges (t745 / t851) before shifting
+        // Keep t404 pinned in the top dark red/black sky header across all sub-menus (never drag it down into the map)
+        if (logo != null) {
+            double[] ulTl = screenToLayer(ul, 0, 0);
+            double logoH = Math.abs(logo.h);
+            double targetLogoCenterScreenY = Math.max(36.0, Math.min(44.0, viewH * 0.115));
+            double targetLogoY = ulTl[1] + targetLogoCenterScreenY + (logo.hy - 0.5) * logoH;
+            if (Math.abs(logo.y - targetLogoY) > 0.25) logo.y = targetLogoY;
+        }
+
+        double bandTop = logo != null ? (tl[1] + 82.0) : (tl[1] + 16.0);
+        double bandBot = br[1] - 48.0; // leave exact clearance above the 48px black copyright footer
+        double bandH = Math.max(110.0, bandBot - bandTop);
+
+        // Pair each button with its label (t408) before shifting
         List<GameData.Inst> allLbls = data.types.get(408).live;
         List<GameData.Inst> pairedLbls = new ArrayList<GameData.Inst>(activeBtns.size());
         for (int k = 0; k < activeBtns.size(); k++) {
@@ -1390,7 +1393,7 @@ public final class Engine {
             for (int j = 0, ln = allLbls.size(); j < ln; j++) {
                 GameData.Inst lb = allLbls.get(j);
                 if (lb.dead || lb.layer != btnLy) continue;
-                if ((bid == BTN_SHOW_FPS || bid == BTN_BENCHMARK) && lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == bid) {
+                if (bid == BTN_SHOW_FPS && lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == bid) {
                     match = lb; break;
                 }
                 double dx = Math.abs(lb.x - b.x), dy = Math.abs((lb.y + (0.5 - lb.hy) * lb.h) - (b.y + (0.5 - b.hy) * b.h));
@@ -1399,16 +1402,13 @@ public final class Engine {
             pairedLbls.add(match);
         }
 
-        // Detect single-column stack vs multi-column (e.g. menu_draw_language) and gently compact pitch if too tall for small viewports
+        // Detect single-column stack vs multi-column (e.g. menu_draw_language) and gently compact pitch if too tall
         boolean singleCol = true;
         double refX = activeBtns.get(0).x;
         for (int k = 1; k < activeBtns.size(); k++) {
             if (Math.abs(activeBtns.get(k).x - refX) > 20.0) { singleCol = false; break; }
         }
-        double logoH = logo != null ? Math.abs(logo.h) : 0.0;
-        double logoGap = logo != null ? 14.0 : 0.0;
         if (singleCol && activeBtns.size() >= 2) {
-            // Sort by current Y so vertical order is preserved cleanly
             int bn = activeBtns.size();
             for (int i = 1; i < bn; i++) {
                 GameData.Inst kb = activeBtns.get(i), kl = pairedLbls.get(i);
@@ -1422,11 +1422,9 @@ public final class Engine {
                 pairedLbls.set(j + 1, kl);
             }
             double bh = Math.abs(activeBtns.get(0).h);
-            double maxBtnSpan = usableH - (logo != null ? (logoH + 10.0) : 0.0) - 16.0;
-            double curSpan = (activeBtns.get(bn - 1).y - activeBtns.get(0).y) + bh;
+            double maxBtnSpan = bandH - 10.0;
             double wantPitch = Math.min(34.0, Math.max(26.0, (maxBtnSpan - bh) / (bn - 1)));
-            // Normalize uniform pitch across all single-column buttons (fixes uneven gaps in menu_draw_new and ensures 5-6 button stacks never clip)
-            double targetPitch = curSpan > maxBtnSpan ? wantPitch : Math.min(34.0, Math.max(28.0, Values.num(globals.get("Menu_btn_margins"))));
+            double targetPitch = Math.min(34.0, Math.max(28.0, Values.num(globals.get("Menu_btn_margins"))));
             if (targetPitch <= 10.0) targetPitch = 32.0;
             if ((bn - 1) * targetPitch + bh > maxBtnSpan) targetPitch = wantPitch;
             double y0 = activeBtns.get(0).y;
@@ -1451,19 +1449,7 @@ public final class Engine {
             if (bot > maxBot) maxBot = bot;
         }
         double btnSpan = maxBot - minTop;
-        if (logo != null && logoH + logoGap + btnSpan > usableH - 8.0) logoGap = 8.0;
-        double totalH = logoH + logoGap + btnSpan;
-        double groupTop = usableTop + (usableH - totalH) * 0.5;
-        if (groupTop < usableTop) groupTop = usableTop;
-
-        if (logo != null) {
-            double[] ulTl = screenToLayer(ul, 0, 0);
-            double screenGroupTop = groupTop - tl[1];
-            double targetLogoY = ulTl[1] + screenGroupTop + logo.hy * logoH;
-            if (Math.abs(logo.y - targetLogoY) > 0.25) logo.y = targetLogoY;
-        }
-
-        double targetBtnTop = groupTop + logoH + logoGap;
+        double targetBtnTop = bandTop + Math.max(0.0, (bandH - btnSpan) * 0.5);
         double shiftY = targetBtnTop - minTop;
         if (Math.abs(shiftY) > 0.25) {
             for (int k = 0; k < activeBtns.size(); k++) {
@@ -1486,54 +1472,6 @@ public final class Engine {
                 List<GameData.Inst> l851 = data.types.get(851).live;
                 for (int k = 0; k < l851.size(); k++) { GameData.Inst ic = l851.get(k); if (!ic.dead && ic.layer == menuElLy) { ic.x = bx2; ic.y = by2; } }
             }
-        }
-    }
-
-    /** Adds a native "Benchmark" button to the Main Menu right above Exit (t623 v0==16). */
-    private void injectMenuBenchmarkButton() {
-        List<GameData.Inst> btns = data.types.get(623).live;
-        GameData.Inst exitBtn = null, lastBtn = null;
-        for (int k = 0; k < btns.size(); k++) {
-            GameData.Inst b = btns.get(k);
-            if (b.dead || b.layer == null || !b.layer.name.equalsIgnoreCase("menu_elements")) continue;
-            int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
-            if (bid == BTN_BENCHMARK) return;
-            if (bid == 16) exitBtn = b;
-            if (lastBtn == null || b.y > lastBtn.y) lastBtn = b;
-        }
-        GameData.Inst refBtn = exitBtn != null ? exitBtn : lastBtn;
-        if (refBtn == null) return;
-        double margin = Values.num(globals.get("Menu_btn_margins"));
-        if (margin <= 10.0) margin = 32.0;
-        double slotY = exitBtn != null ? exitBtn.y : (lastBtn.y + margin);
-        GameData.Inst exitLbl = null, refLbl = null;
-        List<GameData.Inst> lbls = data.types.get(408).live;
-        for (int k = 0; k < lbls.size(); k++) {
-            GameData.Inst l = lbls.get(k);
-            if (l.dead || l.layer == null || !l.layer.name.equalsIgnoreCase("menu_elements")) continue;
-            if (refLbl == null) refLbl = l;
-            if (exitBtn != null && Math.abs(l.x - exitBtn.x) < 40.0 && Math.abs(l.y - slotY) < 25.0) exitLbl = l;
-        }
-        if (exitBtn != null) {
-            exitBtn.y += margin;
-            if (exitLbl != null) exitLbl.y += margin;
-        }
-        GameData.Inst btn = create(data.types.get(623), "menu_elements", refBtn.x, slotY);
-        if (btn == null) return;
-        btn.w = refBtn.w; btn.h = refBtn.h; btn.anim = refBtn.anim; btn.frame = refBtn.frame;
-        if (btn.vars == null || btn.vars.length == 0) btn.vars = new Object[]{ (double) BTN_BENCHMARK };
-        else btn.vars[0] = (double) BTN_BENCHMARK;
-
-        GameData.Inst lbl = create(data.types.get(408), "menu_elements", btn.x, btn.y - btn.h * btn.hy);
-        if (lbl != null) {
-            if (refLbl != null) {
-                lbl.font = refLbl.font; lbl.color = refLbl.color; lbl.lineOffset = refLbl.lineOffset;
-            }
-            lbl.w = btn.w; lbl.h = btn.h; lbl.hx = 0.5; lbl.hy = 0.0; lbl.halign = 1; lbl.valign = 1;
-            lbl.text = "Benchmark";
-            lbl.textCache = null;
-            if (lbl.vars == null || lbl.vars.length == 0) lbl.vars = new Object[]{ (double) BTN_BENCHMARK };
-            else lbl.vars[0] = (double) BTN_BENCHMARK;
         }
     }
 
@@ -1883,10 +1821,28 @@ public final class Engine {
         return false;
     }
 
-    /** Ensures active night darkness overlay (t231) and NVG tint overlay (t701) cover ultra-wide Android viewports
-     *  completely and keeps t231 at the bottom of layer 'night' so Destination-Out lights (t252/t254/t657/t822) always carve it cleanly. */
+    /** Ensures active night darkness overlay (t231), NVG tint (t701), and fullscreen fade covers (t333 on Loading/Death/Menu) cover ultra-wide Android viewports completely. */
     private void syncNightOverlayBounds() {
-        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        if (layout == null) return;
+        if (data.types.size() > 333) {
+            List<GameData.Inst> fades = data.types.get(333).live;
+            for (int k = 0, n = fades.size(); k < n; k++) {
+                GameData.Inst o = fades.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.layer == null || o == invDimInst || o == padDimInst || o == pauseDimInst) continue;
+                String ln = o.layer.name;
+                boolean coverLayer = ln.equalsIgnoreCase("Deadscreen") || ln.equalsIgnoreCase("fade")
+                        || ln.equalsIgnoreCase("menu_elements") || ln.equalsIgnoreCase("update_elements");
+                if (coverLayer && Math.abs(o.w) > 100.0 && Math.abs(o.h) > 100.0) {
+                    double[] tl = screenToLayer(o.layer, 0, 0), br = screenToLayer(o.layer, viewW, viewH);
+                    double wantW = (br[0] - tl[0]) + 80.0;
+                    double wantH = (br[1] - tl[1]) + 80.0;
+                    o.w = wantW; o.h = wantH;
+                    o.x = (tl[0] - 40.0) + o.hx * wantW;
+                    o.y = (tl[1] - 40.0) + o.hy * wantH;
+                }
+            }
+        }
+        if (!layout.name.equals("Map") && !layout.name.equals("Tutorial")) return;
         double baseW = Math.max(viewW, 100.0);
         double baseH = Math.max(viewH, 100.0);
         if (data.types.size() > 231) {
@@ -2061,6 +2017,44 @@ public final class Engine {
             hands.x = pb.x; hands.y = pb.y;
         }
     }
+    /** Synchronizes ground and equipped clothing heat bonus (FAM_t909 v8 = maxHeat*cond/100) and player stats t172 vars[27/28/29] when item condition changes. */
+    private void syncClothingHeat() {
+        if (layout == null || !layout.name.equals("Map") || data.types.size() <= 909) return;
+        GameData.Type fam909 = data.types.get(909);
+        List<GameData.Inst> clothes = fam909.live;
+        for (int k = 0, n = clothes.size(); k < n; k++) {
+            GameData.Inst it = clothes.get(k);
+            if (it.dead || it.vars == null) continue;
+            Integer off = it.type.famVarOff.get(fam909);
+            if (off == null) continue;
+            int condIdx = off + 6, heatIdx = off + 8, maxIdx = off + 9;
+            if (maxIdx >= it.vars.length) continue;
+            double maxHeat = Values.num(it.vars[maxIdx]);
+            if (maxHeat < 0.0) continue;
+            double cond = Math.max(0.0, Math.min(100.0, Values.num(it.vars[condIdx])));
+            double wantHeat = (maxHeat / 100.0) * cond;
+            if (Math.abs(Values.num(it.vars[heatIdx]) - wantHeat) > 1e-4) {
+                it.vars[heatIdx] = wantHeat;
+            }
+        }
+        GameData.Inst pc = firstLive(172);
+        if (pc != null && !pc.dead && pc.vars != null && pc.vars.length > 29) {
+            int[] uidVars = { 8, 18, 20 };
+            int[] heatVars = { 27, 28, 29 };
+            for (int s = 0; s < 3; s++) {
+                int uid = (int) Values.num(pc.vars[uidVars[s]]);
+                if (uid <= 0) continue;
+                GameData.Inst eq = byUid(uid);
+                if (eq == null || eq.dead || eq.vars == null) continue;
+                Integer off = eq.type.famVarOff.get(fam909);
+                if (off == null || off + 8 >= eq.vars.length) continue;
+                double hVal = Values.num(eq.vars[off + 8]);
+                if (Math.abs(Values.num(pc.vars[heatVars[s]]) - hVal) > 1e-4) {
+                    pc.vars[heatVars[s]] = hVal;
+                }
+            }
+        }
+    }
     /** Reaps orphaned zombie eyes/HP bars, keeps every NPC skin & HP bar strictly locked to its body, and unlocks gui_target(t500) on death. */
     private void syncNpcAndTargeter() {
         if (layout == null || !layout.name.equals("Map")) return;
@@ -2229,6 +2223,50 @@ public final class Engine {
         689, 690, 692, 693, 699, 702, 776, 788, 789, 805, 806, 812, 813, 821, 857, 858, 859
     };
     /** All non-building movement-blocking world obstacles that depth-sort dynamically in front of / behind the player. */
+    private static final int[] NPC_EXTRA_TYPES = { 710, 847, 469, 892, 540, 243, 549, 827, 522 };
+    private final double[] npcX = new double[256];
+    private final double[] npcY = new double[256];
+    private int npcCount = 0;
+    private void collectNearbyNpcs(double px, double py) {
+        npcCount = 0;
+        if (data.types.size() > 941) {
+            List<GameData.Inst> f941 = data.types.get(941).live;
+            for (int k = 0, n = f941.size(); k < n && npcCount < npcX.length; k++) {
+                GameData.Inst np = f941.get(k);
+                if (np.dead || !np.visible || np.y < -400) continue;
+                if (Math.abs(np.x - px) > 560 || Math.abs(np.y - py) > 400) continue;
+                npcX[npcCount] = np.x;
+                npcY[npcCount] = np.y + Math.max(0.0, (1.0 - np.hy) * Math.abs(np.h) * 0.5);
+                npcCount++;
+            }
+        }
+        for (int ti = 0; ti < NPC_EXTRA_TYPES.length && npcCount < npcX.length; ti++) {
+            int tid = NPC_EXTRA_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> list = data.types.get(tid).live;
+            for (int k = 0, n = list.size(); k < n && npcCount < npcX.length; k++) {
+                GameData.Inst np = list.get(k);
+                if (np.dead || !np.visible || np.y < -400) continue;
+                if (Math.abs(np.x - px) > 560 || Math.abs(np.y - py) > 400) continue;
+                npcX[npcCount] = np.x;
+                npcY[npcCount] = np.y + Math.max(0.0, (1.0 - np.hy) * Math.abs(np.h) * 0.5);
+                npcCount++;
+            }
+        }
+    }
+    private boolean hasNpcBehind(double cx, double baseY, double hw) {
+        double reachX = hw + 22.0;
+        for (int k = 0; k < npcCount; k++) {
+            if (Math.abs(npcX[k] - cx) <= reachX && npcY[k] <= baseY) return true;
+        }
+        return false;
+    }
+    private GameData.Layer chooseDepthLayer(double pbY, double cx, double baseY, double hw,
+                                          GameData.Layer fg, GameData.Layer bg, GameData.Layer bt) {
+        if (pbY <= baseY) return fg;
+        if (bt != null && !hasNpcBehind(cx, baseY, hw)) return bt;
+        return bg;
+    }
     private static final int[] DEPTH_OBSTACLE_TYPES = {
         // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents
         306, 305, 309, 860, 560, 887, 888, 435, 253, 862, 390, 691, 694, 797, 861, 863,
@@ -2240,8 +2278,9 @@ public final class Engine {
     };
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 48, 84, 124, 168, 216, 268 };
-    private double lastTreeSweepTime = -10.0;
     private final Set<Integer> seenZedEyes = new HashSet<Integer>();
+    private final Set<Integer> sweptTrees = new HashSet<Integer>();
+    private final Set<Integer> sweptBushes = new HashSet<Integer>();
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
     private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {
@@ -2285,12 +2324,13 @@ public final class Engine {
         callFunction("checkpile");
         return true;
     }
-    private static boolean isSortableObstacleLayer(GameData.Layer ly, GameData.Layer fg, GameData.Layer bg) {
-        if (ly == fg || ly == bg) return true;
+    private static boolean isSortableObstacleLayer(GameData.Layer ly, GameData.Layer fg, GameData.Layer bg, GameData.Layer bt) {
+        if (ly == fg || ly == bg || ly == bt) return true;
         String n = ly.name;
         return n.equalsIgnoreCase("Trees") || n.equalsIgnoreCase("items_on_ground")
-                || n.equalsIgnoreCase("Buildings_base") || n.equalsIgnoreCase("static_cars")
-                || n.equalsIgnoreCase("vehicles");
+                || n.equalsIgnoreCase("Buildings_base") || n.equalsIgnoreCase("Buildings_base_top")
+                || n.equalsIgnoreCase("static_cars") || n.equalsIgnoreCase("vehicles")
+                || n.equalsIgnoreCase("Obstacle_enviroment");
     }
 
     boolean isZombieEye(int ti) {
@@ -2491,13 +2531,14 @@ public final class Engine {
             }
         }
     }
-    /** Depth-sorts utility poles (t432), all 6 tree types, obstacles, and building roofs/doors across the visible viewport so nothing overlaps the player incorrectly. */
+    /** Depth-sorts utility poles (t432), all 6 tree types, obstacles, and building roofs/doors across the visible viewport so nothing overlaps the player or NPCs incorrectly. */
     private void syncObstacleDepth() {
         if (layout == null || !layout.name.equals("Map")) return;
         GameData.Inst pb = firstLive(184);
         if (pb == null) return;
-        GameData.Layer fg = lyBuildings, bg = lyBuildingsBg;
+        GameData.Layer fg = lyBuildings, bg = lyBuildingsBg, bt = lyBuildingsBaseTop;
         if (fg == null || bg == null) return;
+        collectNearbyNpcs(pb.x, pb.y);
         // Utility poles (t432): sort cleanly against pole base across the full visible viewport
         GameData.Type t432 = data.types.get(432);
         for (int k = 0, n = t432.live.size(); k < n; k++) {
@@ -2505,15 +2546,12 @@ public final class Engine {
             if (p.dead || !p.visible || p.w <= 4 || p.h <= 4 || p.layer == null || p.y < -400) continue;
             if (Math.abs(p.x - pb.x) > 520 || Math.abs(p.y - pb.y) > 360) continue;
             double baseY = p.y + (p.frame == 12 ? 2.0 : 0.0);
-            GameData.Layer want = pb.y > baseY ? bg : fg;
-            if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer.name.equalsIgnoreCase("Trees"))) {
+            GameData.Layer want = chooseDepthLayer(pb.y, p.x, baseY, Math.abs(p.w) * 0.5, fg, bg, bt);
+            if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer == bt || p.layer.name.equalsIgnoreCase("Trees"))) {
                 p.layer.insts.remove(p); want.insts.add(p); p.layer = want;
             }
         }
-        // Periodic lightweight sweep for visible trees overlapping cars/buildings (also heals delayed SetPos cars and old savegames)
-        boolean sweepOverlap = (time - lastTreeSweepTime >= 0.5);
-        if (sweepOverlap) lastTreeSweepTime = time;
-        // All 6 tree types: sort cleanly against trunk center across the full visible viewport
+        // All 6 tree types: one-shot overlap check per spawned tree + sort cleanly against trunk center across the full visible viewport
         for (int ti = 0; ti < TREE_TYPES.length; ti++) {
             GameData.Type tt = data.types.get(TREE_TYPES[ti]);
             double off = TREE_TRUNK_OFF[ti];
@@ -2522,13 +2560,13 @@ public final class Engine {
                 if (tr.dead || !tr.visible || tr.layer == null || tr.y < -400) continue;
                 double trunkY = tr.y + off;
                 if (Math.abs(tr.x - pb.x) > 520 || Math.abs(trunkY - pb.y) > 340) continue;
-                if (sweepOverlap && (treeVisualOverlapsCar(tr, tr.x, tr.y, off, true)
+                if (sweptTrees.add(tr.uid) && (treeVisualOverlapsCar(tr, tr.x, tr.y, off, true)
                         || overlapsOutdoorBuilding(tr.x, trunkY, 22.0, 18.0, 14.0))) {
                     if (!relocateTreeToFreeSpot(tr, off)) { destroyTreeWithCollider(tr); continue; }
                     trunkY = tr.y + off;
                 }
-                GameData.Layer want = pb.y > trunkY ? bg : fg;
-                if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer.name.equalsIgnoreCase("Trees"))) {
+                GameData.Layer want = chooseDepthLayer(pb.y, tr.x, trunkY, Math.abs(tr.w) * 0.5, fg, bg, bt);
+                if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer == bt || tr.layer.name.equalsIgnoreCase("Trees"))) {
                     tr.layer.insts.remove(tr); want.insts.add(tr); tr.layer = want;
                 }
             }
@@ -2541,27 +2579,29 @@ public final class Engine {
             for (int k = 0, n = olist.size(); k < n; k++) {
                 GameData.Inst ob = olist.get(k);
                 if (ob.dead || !ob.visible || ob.layer == null || ob.y < -400) continue;
-                double ah = Math.abs(ob.h);
+                double ah = Math.abs(ob.h), aw = Math.abs(ob.w);
                 if (ah <= 2.0) continue;
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
                 double bot = ob.y + (1.0 - ob.hy) * ah;
-                double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x) : (bot - Math.min(12.0, ah * 0.30));
+                double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x)
+                        : (tid == 560) ? (ob.frame == 1 ? ob.y + 22.0 : ob.y + 4.0)
+                        : (bot - Math.min(18.0, ah * 0.38));
                 GameData.Layer want = (wasInCar && (tid == 805 || tid == 813) && Math.hypot(ob.x - pb.x, ob.y - pb.y) < 36.0)
-                        ? fg : (pb.y > baseY ? bg : fg);
-                if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
+                        ? fg : chooseDepthLayer(pb.y, ob.x, baseY, aw * 0.5, fg, bg, bt);
+                if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg, bt)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
             }
         }
         // Outdoor building roofs (FAM_t928) & front doors (t340): compare player FEET (pb.y, t184) instead of torso (t172.y) against front-wall IP2
-        // so pressing/running against the bottom exterior wall or porch of any house never draws the building facade over the player.
+        // and use 3-tier layer selection (bt/bg/fg) so pressing against south walls or NPCs walking south of buildings/porches never clip under roofs.
         if (data.types.size() > 928) {
             boolean indoors = false;
             List<GameData.Inst> zones = data.types.get(337).live;
             for (int k = 0, n = zones.size(); k < n; k++) {
                 GameData.Inst z = zones.get(k);
                 if (z.dead || z.y < -400) continue;
-                if (Math.abs(z.x - pb.x) < Math.abs(z.w) + 20.0 && Math.abs(z.y - pb.y) < Math.abs(z.h) + 20.0 && Lib.overlaps(pb, z)) {
+                if (Math.abs(z.x - pb.x) < Math.abs(z.w) + 20.0 && Math.abs(z.y - pb.y) < Math.abs(z.h) + 20.0 && lib.overlaps(pb, z)) {
                     indoors = true; break;
                 }
             }
@@ -2580,19 +2620,20 @@ public final class Engine {
                     } else {
                         ip2Y = r.y + (1.0 - r.hy) * ah - 10.0;
                     }
-                    GameData.Layer want = (pb.y >= ip2Y - 3.0) ? bg : fg;
-                    if (r.layer != want && (r.layer == fg || r.layer == bg)) {
+                    double baseY = ip2Y - 3.5;
+                    GameData.Layer want = chooseDepthLayer(pb.y, r.x, baseY, aw * 0.5, fg, bg, bt);
+                    if (r.layer != want && (r.layer == fg || r.layer == bg || r.layer == bt)) {
                         r.layer.insts.remove(r); want.insts.add(r); r.layer = want;
                     }
-                    if (want == bg && r.opacity < 0.99) r.opacity = 1.0;
-                    // Keep doors (t340) belonging to this building matched to the same layer so a closed front door never draws over the player
+                    if (want != fg && r.opacity < 0.99) r.opacity = 1.0;
+                    // Keep doors (t340) belonging to this building matched to the same layer so a closed front door never draws over the player or southern NPCs
                     double rl = r.x - r.hx * aw - 12.0, rr = rl + aw + 24.0;
                     double rt = r.y - r.hy * ah - 12.0, rb = rt + ah + 24.0;
                     for (int di = 0, dn = doors.size(); di < dn; di++) {
                         GameData.Inst dr = doors.get(di);
                         if (dr.dead || dr.layer == null || dr.y < -400) continue;
                         if (dr.x >= rl && dr.x <= rr && dr.y >= rt && dr.y <= rb) {
-                            if (dr.layer != want && (dr.layer == fg || dr.layer == bg)) {
+                            if (dr.layer != want && (dr.layer == fg || dr.layer == bg || dr.layer == bt)) {
                                 dr.layer.insts.remove(dr); want.insts.add(dr); dr.layer = want;
                             }
                         }
@@ -2607,12 +2648,13 @@ public final class Engine {
             GameData.Inst b = bushes.get(k);
             if (b.dead || b.y < -400) continue;
             if (Math.abs(b.x - pb.x) > 520 || Math.abs(b.y - pb.y) > 360) continue;
-            if (sweepOverlap) relocateBushClearOfTrees(b);
+            if (sweptBushes.add(b.uid)) relocateBushClearOfTrees(b);
             if (groundLy != null && b.layer != null && b.layer != groundLy) {
                 b.layer.insts.remove(b); groundLy.insts.add(b); b.layer = groundLy;
             }
         }
-        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees & obstacles on both layers
+        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees & obstacles across all three depth tiers
+        if (bt != null) sortVisibleLayerObstacles(bt, pb.x, pb.y);
         sortVisibleLayerObstacles(bg, pb.x, pb.y);
         sortVisibleLayerObstacles(fg, pb.x, pb.y);
     }
@@ -2669,10 +2711,11 @@ public final class Engine {
         if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
         if (t.treeIdx >= 0) return in.y + TREE_TRUNK_OFF[t.treeIdx];
         if (ti == 201) return treeBlockBaseY(in, in.x);
+        if (ti == 560) return in.frame == 1 ? in.y + 22.0 : in.y + 4.0;
         if (t.isDepthObstacle) {
             double ah = Math.abs(in.h);
             double bot = in.y + (1.0 - in.hy) * ah;
-            return bot - Math.min(12.0, ah * 0.30);
+            return bot - Math.min(18.0, ah * 0.38);
         }
         return Double.NaN;
     }
@@ -2978,6 +3021,8 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
+        sweptTrees.clear();
+        sweptBushes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
         menuOverlayClosing = false;
@@ -3067,6 +3112,7 @@ public final class Engine {
         lib.endTick();
         syncIdlePlayerAnims();
         syncPlayerRig();
+        syncClothingHeat();
         syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();

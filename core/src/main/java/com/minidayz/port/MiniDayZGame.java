@@ -30,10 +30,8 @@ public final class MiniDayZGame extends ApplicationAdapter {
     private LibGdxAudio fallbackAudio;
     private volatile GameData data;
     private volatile Engine engine;
-    private volatile BenchmarkRunner benchmark;
     private volatile String loadError;
     private volatile boolean ready, running, paused;
-    private long benchLastNs;
     private volatile float lastTickMs;
     private float avgFrameMs = 16.6f;
     private int perfFrames, dispFps;
@@ -52,16 +50,6 @@ public final class MiniDayZGame extends ApplicationAdapter {
         long now = System.currentTimeMillis();
         if (now - lastBackMs < 120L) return;
         lastBackMs = now;
-        BenchmarkRunner bm = benchmark;
-        if (bm != null && bm.isActive()) {
-            Gdx.app.postRunnable(new Runnable() {
-                @Override public void run() {
-                    if (benchmark != null) benchmark.stop();
-                    synchronized (tickSignal) { tickRequested = true; tickSignal.notifyAll(); }
-                }
-            });
-            return;
-        }
         inputQueue.add(new Runnable() {
             @Override public void run() { if (engine != null) engine.backButton(); }
         });
@@ -107,32 +95,22 @@ public final class MiniDayZGame extends ApplicationAdapter {
             @Override public boolean touchDown(int screenX, int screenY, int pointer, int button) {
                 final int id = pointer;
                 final double x = screenX / (double) unit, y = screenY / (double) unit;
-                BenchmarkRunner bm = benchmark;
-                if (bm != null && bm.isActive()) {
-                    if (bm.handleTap(x, y)) {
-                        synchronized (tickSignal) { tickRequested = true; tickSignal.notifyAll(); }
-                    }
-                    return true;
-                }
                 inputQueue.add(new Runnable() { public void run() { if (engine != null) engine.touchDown(id, x, y); } });
                 return true;
             }
             @Override public boolean touchDragged(int screenX, int screenY, int pointer) {
-                if (benchmark != null && benchmark.isActive()) return true;
                 final int id = pointer;
                 final double x = screenX / (double) unit, y = screenY / (double) unit;
                 inputQueue.add(new Runnable() { public void run() { if (engine != null) engine.touchMove(id, x, y); } });
                 return true;
             }
             @Override public boolean touchUp(int screenX, int screenY, int pointer, int button) {
-                if (benchmark != null && benchmark.isActive()) return true;
                 final int id = pointer;
                 final double x = screenX / (double) unit, y = screenY / (double) unit;
                 inputQueue.add(new Runnable() { public void run() { if (engine != null) engine.touchUp(id, x, y); } });
                 return true;
             }
             @Override public boolean touchCancelled(int screenX, int screenY, int pointer, int button) {
-                if (benchmark != null && benchmark.isActive()) return true;
                 final int id = pointer;
                 final double x = screenX / (double) unit, y = screenY / (double) unit;
                 inputQueue.add(new Runnable() { public void run() { if (engine != null) engine.touchUp(id, x, y); } });
@@ -174,18 +152,6 @@ public final class MiniDayZGame extends ApplicationAdapter {
                     e.onExit = new Runnable() {
                         @Override public void run() { Gdx.app.postRunnable(new Runnable() { @Override public void run() { bridge.exitApp(); } }); }
                     };
-                    final BenchmarkRunner bm = new BenchmarkRunner(d);
-                    benchmark = bm;
-                    e.onBenchmark = new Runnable() {
-                        @Override public void run() {
-                            Gdx.app.postRunnable(new Runnable() {
-                                @Override public void run() {
-                                    benchLastNs = System.nanoTime();
-                                    bm.start();
-                                }
-                            });
-                        }
-                    };
 
                     e.viewW = initW / (double) unit;
                     e.viewH = initH / (double) unit;
@@ -215,7 +181,7 @@ public final class MiniDayZGame extends ApplicationAdapter {
     private void gameLoop() {
         long last = System.nanoTime();
         while (running) {
-            if (paused || (benchmark != null && benchmark.isActive())) {
+            if (paused) {
                 last = System.nanoTime();
                 try { Thread.sleep(40); } catch (InterruptedException ignored) { return; }
                 continue;
@@ -273,15 +239,6 @@ public final class MiniDayZGame extends ApplicationAdapter {
                 gfx.drawText(loadError, 16, 40, 1.0);
                 gfx.popLayer();
             }
-            return;
-        }
-
-        BenchmarkRunner bm = benchmark;
-        if (bm != null && bm.isActive()) {
-            long nowNs = System.nanoTime();
-            double bdt = benchLastNs == 0L ? 0.016 : (nowNs - benchLastNs) / 1e9;
-            benchLastNs = nowNs;
-            bm.renderFrame(gfx, bdt, w, h, unit);
             return;
         }
 
