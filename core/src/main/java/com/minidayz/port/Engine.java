@@ -398,6 +398,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         sweptTrees.clear();
@@ -821,7 +822,7 @@ public final class Engine {
                 }
                 if (liveFrames >= 10 && strip != null && !unlocksCharsAligned) {
                     double targetLeft = atl[0] + 68.0;
-                    double targetY = Math.max(atl[1] + 110.0, cy - 36.0);
+                    double targetY = Math.max(atl[1] + 106.0, cy - 42.0);
                     double dx = targetLeft - minX;
                     double dy = targetY - (sumY / liveFrames);
                     for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
@@ -836,6 +837,34 @@ public final class Engine {
                     strip.w = 2.0 * ((brT[0] - tlT[0]) + travel);
                     lib.refreshPinsTo(strip);
                     unlocksCharsAligned = true;
+                }
+                // Anchor description text (t677) and Select/Current button (t623) cleanly below the actual portrait frame bottoms so they never overlap
+                double maxFrameBot = -1e18;
+                for (int k = 0; k < frames.size(); k++) {
+                    GameData.Inst fr = frames.get(k);
+                    if (fr.dead || fr.layer != achLy) continue;
+                    double bot = fr.y + (1.0 - fr.hy) * Math.abs(fr.h);
+                    if (bot > maxFrameBot) maxFrameBot = bot;
+                }
+                if (maxFrameBot > -1e17) {
+                    double descTop = maxFrameBot + 10.0;
+                    for (int k = 0; k < descs.size(); k++) {
+                        GameData.Inst dt = descs.get(k);
+                        if (dt.dead || dt.layer != achLy) continue;
+                        dt.y = descTop + dt.hy * Math.abs(dt.h);
+                    }
+                    double charBtnY = Math.min((abr[1] - 48.0) - 22.0, Math.max(descTop + 98.0, cy + 124.0));
+                    if (selectBtn != null) {
+                        selectBtn.y = charBtnY;
+                        for (int k = 0; k < labels.size(); k++) {
+                            GameData.Inst lb = labels.get(k);
+                            if (lb.dead || lb.layer != achLy) continue;
+                            if (lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == 1) {
+                                lb.x = lib.imagePoint(selectBtn, 1.0, true);
+                                lb.y = lib.imagePoint(selectBtn, 1.0, false);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -902,7 +931,7 @@ public final class Engine {
                 padAnim = 0.0;
                 padCloseAnim = 0.0;
                 padCurOffY = 0.0;
-                invDimAlpha = 0.0; pauseDimAlpha = 0.0;
+                invDimAlpha = 0.0; pauseDimAlpha = 0.0; perkDimAlpha = 0.0;
                 if (padReady) lib.playSimpleSound("pad_open", 0.0);
             }
             if (!padReady && contentLoaded) {
@@ -1232,7 +1261,7 @@ public final class Engine {
             invAnim = 0.0;
             invSlideT = 0.0;
             invTargetY = bg.y;
-            padDimAlpha = 0.0; pauseDimAlpha = 0.0;
+            padDimAlpha = 0.0; pauseDimAlpha = 0.0; perkDimAlpha = 0.0;
             lib.playSimpleSound("geardrop1", -2.5);
         } else if (!invNowOpen && invWasOpen) {
             invWasOpen = false;
@@ -1592,7 +1621,7 @@ public final class Engine {
                 pauseWasOpen = true;
                 pauseAnim = 0.0;
                 pauseCurOffY = 0.0;
-                invDimAlpha = 0.0; padDimAlpha = 0.0;
+                invDimAlpha = 0.0; padDimAlpha = 0.0; perkDimAlpha = 0.0;
                 lib.playSimpleSound("pad_page", -2.0);
             }
             if (pauseAnim < 1.0) {
@@ -1670,6 +1699,115 @@ public final class Engine {
         } else if (pauseDimInst != null) {
             pauseDimInst.visible = false;
             pauseDimInst.opacity = 0.0;
+        }
+    }
+    private boolean perkWasOpen;
+    private int perkLastTab = -1;
+    private double perkAnim = 1.0, perkCurOffY = 0.0, perkDimAlpha = 0.0;
+    private GameData.Inst perkDimInst;
+    private final Map<Integer, Double> perkBaseOp = new HashMap<Integer, Double>();
+    private static final int[] PERK_UI_TYPES = { 625, 654, 544, 598, 648, 408, 543, 597, 747, 748, 749 };
+    /** Adds the same smooth darkened backdrop dim, cubic ease-out rise & fade (preserving unlearned perk icon opacity), and tactile audio to the Perks & Stats menu (perkmenu_on / Perkmenu_tab). */
+    private void syncPerksMenuFeel() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        boolean isOpen = Values.num(globals.get("perkmenu_on")) != 0;
+        int curTab = (int) Values.num(globals.get("Perkmenu_tab"));
+        double stepDt = rawDt > 0 ? rawDt : 0.016;
+        if (isOpen) {
+            if (!perkWasOpen) {
+                perkWasOpen = true;
+                perkLastTab = curTab;
+                perkAnim = 0.0;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                invDimAlpha = 0.0; padDimAlpha = 0.0; pauseDimAlpha = 0.0;
+                lib.playSimpleSound("pad_page", -2.0);
+            } else if (curTab != perkLastTab) {
+                perkLastTab = curTab;
+                perkAnim = 0.30;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                lib.playSimpleSound("pad_page", -4.0);
+            }
+            if (perkAnim < 1.0) {
+                perkAnim = Math.min(1.0, perkAnim + stepDt / 0.18);
+                double rem = 1.0 - perkAnim;
+                double ease = 1.0 - rem * rem * rem;
+                double wantOffY = (1.0 - ease) * 18.0;
+                double deltaY = wantOffY - perkCurOffY;
+                for (int ti = 0; ti < PERK_UI_TYPES.length; ti++) {
+                    List<GameData.Inst> list = data.types.get(PERK_UI_TYPES[ti]).live;
+                    for (int k = 0, n = list.size(); k < n; k++) {
+                        GameData.Inst in = list.get(k);
+                        if (in.dead || in == perkDimInst || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                        if (Math.abs(deltaY) > 1e-4 && !isPinnedToAny(in)) in.y += deltaY;
+                        Double base = perkBaseOp.get(in.uid);
+                        if (base == null) {
+                            base = in.opacity;
+                            perkBaseOp.put(in.uid, base);
+                        }
+                        in.opacity = base * ease;
+                    }
+                }
+                perkCurOffY = wantOffY;
+            }
+            perkDimAlpha = Math.min(0.45, perkDimAlpha + stepDt * (0.45 / 0.18));
+        } else {
+            if (perkWasOpen) {
+                perkWasOpen = false;
+                perkLastTab = -1;
+                perkAnim = 1.0;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                lib.playSimpleSound("pad_page", -3.0);
+            }
+            if (perkDimAlpha > 0.0) {
+                perkDimAlpha = Math.max(0.0, perkDimAlpha - stepDt * (0.45 / 0.16));
+            }
+        }
+        if (perkDimAlpha > 0.004) {
+            GameData.Layer pLy = lyGuiElements;
+            if (pLy == null) {
+                for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { pLy = layout.layers.get(k); break; }
+            }
+            if (pLy != null) {
+                int minIdx = pLy.insts.size();
+                for (int ti = 0; ti < 2; ti++) {
+                    List<GameData.Inst> anchors = data.types.get(PERK_UI_TYPES[ti]).live;
+                    for (int k = 0, n = anchors.size(); k < n; k++) {
+                        GameData.Inst a = anchors.get(k);
+                        if (a.dead || a.layer != pLy) continue;
+                        int idx = pLy.insts.indexOf(a);
+                        if (idx >= 0 && idx < minIdx) minIdx = idx;
+                    }
+                }
+                if (minIdx == pLy.insts.size()) minIdx = 0;
+                if (perkDimInst == null || perkDimInst.dead || perkDimInst.layer != pLy) {
+                    GameData.Type t333 = data.types.get(333);
+                    GameData.Inst tpl = defaults.get(t333);
+                    GameData.Inst dim = tpl != null ? tpl.copy() : new GameData.Inst();
+                    dim.type = t333; dim.uid = nextUid++; dim.dead = false;
+                    dim.visible = true; dim.angle = 0; dim.hx = 0; dim.hy = 0;
+                    dim.layer = pLy;
+                    pLy.insts.add(Math.max(0, minIdx), dim);
+                    perkDimInst = dim;
+                } else {
+                    int dimIdx = pLy.insts.indexOf(perkDimInst);
+                    if (dimIdx > minIdx) {
+                        pLy.insts.remove(perkDimInst);
+                        if (minIdx > pLy.insts.size()) minIdx = pLy.insts.size();
+                        pLy.insts.add(Math.max(0, minIdx), perkDimInst);
+                    }
+                }
+                double[] tl = screenToLayer(pLy, 0, 0), br = screenToLayer(pLy, viewW, viewH);
+                perkDimInst.x = tl[0] - 40.0; perkDimInst.y = tl[1] - 40.0;
+                perkDimInst.w = (br[0] - tl[0]) + 80.0; perkDimInst.h = (br[1] - tl[1]) + 80.0;
+                perkDimInst.opacity = perkDimAlpha;
+                perkDimInst.visible = true;
+            }
+        } else if (perkDimInst != null) {
+            perkDimInst.visible = false;
+            perkDimInst.opacity = 0.0;
         }
     }
     private void updateStick() {
@@ -3019,6 +3157,7 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
         sweptTrees.clear();
@@ -3122,6 +3261,7 @@ public final class Engine {
         syncNearestInteraction();
         syncInventoryFeel();
         syncPauseMenuFeel();
+        syncPerksMenuFeel();
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, car bodies t805/t813, etc.) on the exact same frame they move
         syncVehicleVisuals();
