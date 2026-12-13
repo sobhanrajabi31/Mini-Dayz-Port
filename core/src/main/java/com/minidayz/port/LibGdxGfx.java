@@ -8,26 +8,126 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * LibGDX OpenGL ES backend implementing Gfx:
  * - Nearest-neighbour filtering for crisp pixel art
+ * - Incremental glTexSubImage2D ShelfAtlas for sprites & text (collapses GPU draw calls with zero CPU page Pixmap overhead)
  * - Y-down camera matching Construct 2 / Android Canvas coordinates
  * - Full support for mirrored/rotated sprites, 8-way tile flips, GLES2-safe tiled backgrounds
  * - GPU-cached rasterized text via PlatformBridge for exact Unicode & font metrics
  */
 public final class LibGdxGfx implements Gfx {
     private static final int MAX_TEXT_CACHE = 512;
+    private static final int ATLAS_PAGE_SIZE = 1024;
+    private static final int MAX_ATLAS_SPRITE_DIM = 384;
+    private static final int MAX_SPRITE_ATLAS_PAGES = 6;
+    private static final int MAX_TEXT_ATLAS_PAGES = 2;
 
     private final PlatformBridge bridge;
     private final SpriteBatch batch;
     private final OrthographicCamera camera = new OrthographicCamera();
     private final Map<String, Texture> textures = new HashMap<String, Texture>();
+    private final Map<String, AtlasEntry> spriteEntries = new HashMap<String, AtlasEntry>();
+    private final ShelfAtlas spriteAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_SPRITE_ATLAS_PAGES, 2, Texture.TextureFilter.Nearest, true);
+    private final ShelfAtlas textAtlas = new ShelfAtlas(ATLAS_PAGE_SIZE, MAX_TEXT_ATLAS_PAGES, 2, Texture.TextureFilter.Linear, false);
     private final double[][] layerStack = new double[16][7];
     private int stackTop;
+
+    private static final class AtlasEntry {
+        final Texture tex;
+        final int ox, oy, w, h;
+        final boolean standalone;
+        AtlasEntry(Texture tex, int ox, int oy, int w, int h, boolean standalone) {
+            this.tex = tex; this.ox = ox; this.oy = oy; this.w = w; this.h = h; this.standalone = standalone;
+        }
+    }
+
+    /** Lightweight incremental shelf texture atlas using Texture.draw(Pixmap, x, y) (glTexSubImage2D) with zero retained CPU page Pixmaps. */
+    private static final class ShelfAtlas {
+        final int pageSize, maxPages, pad;
+        final Texture.TextureFilter filter;
+        final boolean duplicateBorder;
+        final List<Texture> pages = new ArrayList<Texture>();
+        int curX, curY, shelfH;
+
+        ShelfAtlas(int pageSize, int maxPages, int pad, Texture.TextureFilter filter, boolean duplicateBorder) {
+            this.pageSize = pageSize; this.maxPages = maxPages; this.pad = pad; this.filter = filter;
+            this.duplicateBorder = duplicateBorder;
+            this.curX = pad; this.curY = pad;
+        }
+
+        boolean isFull() { return pages.size() >= maxPages; }
+
+        int[] pack(Pixmap pm, Texture[] outTex) {
+            int pw = pm.getWidth(), ph = pm.getHeight();
+            if (pw <= 0 || ph <= 0 || pw + pad * 2 > pageSize || ph + pad * 2 > pageSize) return null;
+            if (pages.isEmpty()) {
+                if (!allocPage()) return null;
+            }
+            if (curX + pw + pad > pageSize) {
+                curX = pad;
+                curY += shelfH + pad;
+                shelfH = 0;
+            }
+            if (curY + ph + pad > pageSize) {
+                if (!allocPage()) return null;
+            }
+            Texture page = pages.get(pages.size() - 1);
+            if (duplicateBorder) {
+                // Convert any RGB888/non-RGBA8888 Pixmap (e.g. indexed PNGs without tRNS) to RGBA8888 AND extrude 1px borders to prevent sub-pixel edge bleed
+                Pixmap src = new Pixmap(pw + 2, ph + 2, Pixmap.Format.RGBA8888);
+                src.setBlending(Pixmap.Blending.None);
+                src.drawPixmap(pm, 0, 0, pw, ph, 1, 1, pw, ph);
+                src.drawPixmap(pm, 0, 0, pw, 1, 1, 0, pw, 1);
+                src.drawPixmap(pm, 0, ph - 1, pw, 1, 1, ph + 1, pw, 1);
+                src.drawPixmap(pm, 0, 0, 1, ph, 0, 1, 1, ph);
+                src.drawPixmap(pm, pw - 1, 0, 1, ph, pw + 1, 1, 1, ph);
+                src.drawPixmap(pm, 0, 0, 1, 1, 0, 0, 1, 1);
+                src.drawPixmap(pm, pw - 1, 0, 1, 1, pw + 1, 0, 1, 1);
+                src.drawPixmap(pm, 0, ph - 1, 1, 1, 0, ph + 1, 1, 1);
+                src.drawPixmap(pm, pw - 1, ph - 1, 1, 1, pw + 1, ph + 1, 1, 1);
+                page.draw(src, curX - 1, curY - 1);
+                src.dispose();
+            } else if (pm.getFormat() != Pixmap.Format.RGBA8888) {
+                Pixmap src = new Pixmap(pw, ph, Pixmap.Format.RGBA8888);
+                src.setBlending(Pixmap.Blending.None);
+                src.drawPixmap(pm, 0, 0, pw, ph, 0, 0, pw, ph);
+                page.draw(src, curX, curY);
+                src.dispose();
+            } else {
+                page.draw(pm, curX, curY);
+            }
+            int ox = curX, oy = curY;
+            curX += pw + pad;
+            if (ph > shelfH) shelfH = ph;
+            outTex[0] = page;
+            return new int[]{ ox, oy };
+        }
+
+        private boolean allocPage() {
+            if (pages.size() >= maxPages) return false;
+            Texture t = new Texture(pageSize, pageSize, Pixmap.Format.RGBA8888);
+            t.setFilter(filter, filter);
+            pages.add(t);
+            curX = pad; curY = pad; shelfH = 0;
+            return true;
+        }
+
+        void dispose() {
+            for (int i = 0; i < pages.size(); i++) {
+                Texture t = pages.get(i);
+                if (t != null) t.dispose();
+            }
+            pages.clear();
+            curX = pad; curY = pad; shelfH = 0;
+        }
+    }
 
     private boolean batchOpen;
     private FrameBuffer layerFbo;
@@ -49,11 +149,18 @@ public final class LibGdxGfx implements Gfx {
 
     private static final class TextTex {
         final Texture tex;
+        final int ox, oy, tw, th;
+        final boolean standalone;
         final float baselineOffset;
         final float scale;
         final float padX;
-        TextTex(Texture tex, float baselineOffset, float scale, float padX) {
+        TextTex(Texture tex, int ox, int oy, int tw, int th, boolean standalone, float baselineOffset, float scale, float padX) {
             this.tex = tex;
+            this.ox = ox;
+            this.oy = oy;
+            this.tw = tw;
+            this.th = th;
+            this.standalone = standalone;
             this.baselineOffset = baselineOffset;
             this.scale = scale;
             this.padX = padX;
@@ -64,7 +171,7 @@ public final class LibGdxGfx implements Gfx {
         @Override protected boolean removeEldestEntry(Map.Entry<String, TextTex> eldest) {
             if (size() > MAX_TEXT_CACHE) {
                 TextTex tt = eldest.getValue();
-                if (tt != null && tt.tex != null) tt.tex.dispose();
+                if (tt != null && tt.standalone && tt.tex != null) tt.tex.dispose();
                 return true;
             }
             return false;
@@ -76,32 +183,98 @@ public final class LibGdxGfx implements Gfx {
         this.batch = new SpriteBatch(4096);
     }
 
+    private boolean pauseBatchForUpload() {
+        if (!batchOpen) return false;
+        batch.end();
+        lastDrawCalls += batch.renderCalls;
+        batchOpen = false;
+        return true;
+    }
+
+    private void resumeBatchAfterUpload(boolean wasOpen) {
+        if (!wasOpen) return;
+        applyBlendFunc(curBlendMode);
+        batch.begin();
+        batchOpen = true;
+    }
+
+    private Pixmap loadPixmap(String file) {
+        if (file == null) return null;
+        int hueIdx = file.indexOf("#hue");
+        if (hueIdx > 0) {
+            String baseFile = file.substring(0, hueIdx);
+            double hueDelta = Double.parseDouble(file.substring(hueIdx + 4)) / 100.0;
+            FileHandle fh = Gdx.files.internal(baseFile);
+            if (!fh.exists()) return null;
+            Pixmap pm = new Pixmap(fh);
+            shiftPixmapHue(pm, hueDelta);
+            return pm;
+        }
+        FileHandle fh = Gdx.files.internal(file);
+        return fh.exists() ? new Pixmap(fh) : null;
+    }
+
+    /** Loads a sprite into the shared Nearest-filtered PixmapPacker atlas (for textures <= 384x384) to minimize GPU draw calls, or standalone if larger. */
+    private AtlasEntry spriteEntry(String file) {
+        AtlasEntry e = spriteEntries.get(file);
+        if (e != null || spriteEntries.containsKey(file)) return e;
+        boolean wasOpen = pauseBatchForUpload();
+        try {
+            Texture existing = textures.get(file);
+            if (existing != null) {
+                e = new AtlasEntry(existing, 0, 0, existing.getWidth(), existing.getHeight(), false);
+            } else {
+                Pixmap pm = loadPixmap(file);
+                if (pm != null) {
+                    int pw = pm.getWidth(), ph = pm.getHeight();
+                    boolean packed = false;
+                    if (pw > 0 && ph > 0 && pw <= MAX_ATLAS_SPRITE_DIM && ph <= MAX_ATLAS_SPRITE_DIM) {
+                        try {
+                            Texture[] outTex = new Texture[1];
+                            int[] pos = spriteAtlas.pack(pm, outTex);
+                            if (pos != null && outTex[0] != null) {
+                                e = new AtlasEntry(outTex[0], pos[0], pos[1], pw, ph, false);
+                                packed = true;
+                            }
+                        } catch (Throwable packEx) {
+                            Gdx.app.error("MiniDayZ", "Sprite atlas pack fallback: " + file, packEx);
+                        }
+                    }
+                    if (!packed) {
+                        Texture t = new Texture(pm, false);
+                        t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                        textures.put(file, t);
+                        e = new AtlasEntry(t, 0, 0, pw, ph, true);
+                    }
+                    pm.dispose();
+                }
+            }
+        } catch (Exception ex) {
+            Gdx.app.error("MiniDayZ", "Sprite load failed: " + file, ex);
+            e = null;
+        } finally {
+            resumeBatchAfterUpload(wasOpen);
+        }
+        spriteEntries.put(file, e);
+        return e;
+    }
+
     private Texture texture(String file) {
         Texture t = textures.get(file);
         if (t == null && !textures.containsKey(file)) {
+            boolean wasOpen = pauseBatchForUpload();
             try {
-                int hueIdx = file != null ? file.indexOf("#hue") : -1;
-                if (hueIdx > 0) {
-                    String baseFile = file.substring(0, hueIdx);
-                    double hueDelta = Double.parseDouble(file.substring(hueIdx + 4)) / 100.0;
-                    FileHandle fh = Gdx.files.internal(baseFile);
-                    if (fh.exists()) {
-                        Pixmap pm = new Pixmap(fh);
-                        shiftPixmapHue(pm, hueDelta);
-                        t = new Texture(pm, false);
-                        t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
-                        pm.dispose();
-                    }
-                } else {
-                    FileHandle fh = Gdx.files.internal(file);
-                    if (fh.exists()) {
-                        t = new Texture(fh, false);
-                        t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
-                    }
+                Pixmap pm = loadPixmap(file);
+                if (pm != null) {
+                    t = new Texture(pm, false);
+                    t.setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                    pm.dispose();
                 }
             } catch (Exception ex) {
                 Gdx.app.error("MiniDayZ", "Texture load failed: " + file, ex);
                 t = null;
+            } finally {
+                resumeBatchAfterUpload(wasOpen);
             }
             textures.put(file, t);
         }
@@ -156,13 +329,29 @@ public final class LibGdxGfx implements Gfx {
     }
 
     @Override public int imageWidth(String file) {
-        Texture t = texture(file);
-        return t == null ? 0 : t.getWidth();
+        AtlasEntry se = spriteEntries.get(file);
+        if (se != null) return se.w;
+        Texture t = textures.get(file);
+        if (t != null) return t.getWidth();
+        if (file != null && (file.contains("tilemap") || file.contains("tiledbg"))) {
+            t = texture(file);
+            return t == null ? 0 : t.getWidth();
+        }
+        se = spriteEntry(file);
+        return se == null ? 0 : se.w;
     }
 
     @Override public int imageHeight(String file) {
-        Texture t = texture(file);
-        return t == null ? 0 : t.getHeight();
+        AtlasEntry se = spriteEntries.get(file);
+        if (se != null) return se.h;
+        Texture t = textures.get(file);
+        if (t != null) return t.getHeight();
+        if (file != null && (file.contains("tilemap") || file.contains("tiledbg"))) {
+            t = texture(file);
+            return t == null ? 0 : t.getHeight();
+        }
+        se = spriteEntry(file);
+        return se == null ? 0 : se.h;
     }
 
     @Override public void beginFrame(double screenWpx, double screenHpx, double u) {
@@ -396,16 +585,24 @@ public final class LibGdxGfx implements Gfx {
         }
     }
 
-    /** Draws a compact translucent performance overlay in layout units (called only when Show FPS is enabled). */
-    public void drawPerfOverlay(String line1, String line2, int fps, double x, double y) {
-        if (line1 == null || line1.isEmpty()) return;
-        if (whiteTex == null) {
+    private void ensureWhiteTex() {
+        if (whiteTex != null) return;
+        boolean wasOpen = pauseBatchForUpload();
+        try {
             Pixmap pm = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
             pm.setColor(1f, 1f, 1f, 1f);
             pm.fill();
             whiteTex = new Texture(pm, false);
             pm.dispose();
+        } finally {
+            resumeBatchAfterUpload(wasOpen);
         }
+    }
+
+    /** Draws a compact translucent performance overlay in layout units (called only when Show FPS is enabled). */
+    public void drawPerfOverlay(String line1, String line2, int fps, double x, double y) {
+        if (line1 == null || line1.isEmpty()) return;
+        ensureWhiteTex();
         double vw = scrW / unit, vh = scrH / unit;
         pushLayer(vw * 0.5, vh * 0.5, 1.0);
         setFont("monospace", 10.5, true, false, 0xFFFFFFFF);
@@ -430,9 +627,9 @@ public final class LibGdxGfx implements Gfx {
                                  double w, double h, double hx, double hy, double angle, double alpha) {
         double r = Math.abs(w) + Math.abs(h);
         if (x + r < viewL || x - r > viewR || y + r < viewT || y - r > viewB) { culled++; return; }
-        Texture t = texture(file);
-        if (t == null) return;
-        if (sw == 0 || sh == 0) { sw = t.getWidth(); sh = t.getHeight(); }
+        AtlasEntry e = spriteEntry(file);
+        if (e == null || e.tex == null) return;
+        if (sw == 0 || sh == 0) { sw = e.w; sh = e.h; }
         float a = (float) Math.max(0.0, Math.min(1.0, alpha));
         if (a <= 0.001f) return;
 
@@ -447,7 +644,7 @@ public final class LibGdxGfx implements Gfx {
         float rotDeg = (float) Math.toDegrees(angle);
 
         batch.setColor(1f, 1f, 1f, a);
-        batch.draw(t, drawX, drawY, originX, originY, aw, ah, 1f, 1f, rotDeg, sx, sy, sw, sh, flipX, flipY);
+        batch.draw(e.tex, drawX, drawY, originX, originY, aw, ah, 1f, 1f, rotDeg, e.ox + sx, e.oy + sy, sw, sh, flipX, flipY);
     }
 
     @Override public void tile(String file, int sx, int sy, int sw, int sh, double x, double y, double w, double h, int flags) {
@@ -528,10 +725,40 @@ public final class LibGdxGfx implements Gfx {
             float[] m = new float[3];
             Pixmap pm = bridge.rasterizeText(s, fontFace, fontSizePx, fontBold, fontItalic, m);
             if (pm == null) return;
-            Texture tex = new Texture(pm, false);
-            tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
-            pm.dispose();
-            tt = new TextTex(tex, m[0], m[1] > 0 ? m[1] : 1f, m[2]);
+            int pw = pm.getWidth(), ph = pm.getHeight();
+            float sc = m[1] > 0 ? m[1] : 1f;
+            boolean wasOpen = pauseBatchForUpload();
+            try {
+                boolean packed = false;
+                if (pw > 0 && ph > 0 && pw <= ATLAS_PAGE_SIZE - 8 && ph <= ATLAS_PAGE_SIZE - 8) {
+                    try {
+                        Texture[] outTex = new Texture[1];
+                        int[] pos = textAtlas.pack(pm, outTex);
+                        if (pos == null && (textAtlas.isFull() || textCache.size() >= MAX_TEXT_CACHE)) {
+                            // Reset text atlas cleanly when full so dynamic HUD counters (e.g. FPS/time) never bloat VRAM
+                            for (TextTex old : textCache.values()) if (old != null && old.standalone && old.tex != null) old.tex.dispose();
+                            textCache.clear();
+                            textAtlas.dispose();
+                            pos = textAtlas.pack(pm, outTex);
+                        }
+                        if (pos != null && outTex[0] != null) {
+                            tt = new TextTex(outTex[0], pos[0], pos[1], pw, ph, false, m[0], sc, m[2]);
+                            packed = true;
+                        }
+                    } catch (Throwable packEx) {
+                        Gdx.app.error("MiniDayZ", "Text atlas pack fallback", packEx);
+                    }
+                }
+                if (!packed) {
+                    Texture tex = new Texture(pm, false);
+                    tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+                    tt = new TextTex(tex, 0, 0, pw, ph, true, m[0], sc, m[2]);
+                }
+            } finally {
+                pm.dispose();
+                resumeBatchAfterUpload(wasOpen);
+            }
+            if (tt == null) return;
             textCache.put(key, tt);
         }
 
@@ -539,10 +766,10 @@ public final class LibGdxGfx implements Gfx {
         float g = ((fontArgb >> 8) & 0xFF) / 255f;
         float b = (fontArgb & 0xFF) / 255f;
         batch.setColor(r, g, b, finalA);
-        float w = tt.tex.getWidth() / tt.scale;
-        float h = tt.tex.getHeight() / tt.scale;
+        float w = tt.tw / tt.scale;
+        float h = tt.th / tt.scale;
         batch.draw(tt.tex, (float) (x - tt.padX), (float) (baselineY - tt.baselineOffset), w, h,
-                0, 0, tt.tex.getWidth(), tt.tex.getHeight(), false, true);
+                tt.ox, tt.oy, tt.tw, tt.th, false, true);
     }
 
     public void dispose() {
@@ -554,9 +781,12 @@ public final class LibGdxGfx implements Gfx {
         if (layerFbo != null) { layerFbo.dispose(); layerFbo = null; fboW = fboH = 0; }
         if (whiteTex != null) { whiteTex.dispose(); whiteTex = null; }
         batch.dispose();
+        spriteAtlas.dispose();
+        spriteEntries.clear();
         for (Texture t : textures.values()) { if (t != null) t.dispose(); }
         textures.clear();
-        for (TextTex tt : textCache.values()) { if (tt != null && tt.tex != null) tt.tex.dispose(); }
+        textAtlas.dispose();
+        for (TextTex tt : textCache.values()) { if (tt != null && tt.standalone && tt.tex != null) tt.tex.dispose(); }
         textCache.clear();
     }
 }

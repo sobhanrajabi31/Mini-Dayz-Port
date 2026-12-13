@@ -188,14 +188,21 @@ public final class Lib {
                 GameData.Type ot = e.data.types.get(i(a[0])); boolean onlyNew = fn.endsWith("OnCollision"); List<GameData.Inst> others = null;
                 List<GameData.Inst> cand = ot.solAll ? ot.live : ot.sol;
                 int on = cand.size();
+                if (on == 0 && !c.inverted) {
+                    t.solAll = false; t.sol = Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t);
+                    ot.solAll = false; ot.sol = Engine.EMPTY_SOL; if (ot.container != null) e.syncContainer(ot);
+                    return false;
+                }
                 for (int k = 0; k < pn; k++) { GameData.Inst x = pool.get(k); if (x.dead) continue; boolean hit = false;
-                    for (int oi = 0; oi < on; oi++) { GameData.Inst o = cand.get(oi); if (o == x || o.dead) continue;
-                        long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL);
-                        boolean ov = overlaps(x, o) || (onlyNew && registeredCollisions.contains(key));
-                        if (!ov) continue;
-                        curPairs.add(key);
-                        if (onlyNew && prevPairs.contains(key)) continue;
-                        hit = true; if (!c.inverted) { if (others == null) others = new ArrayList<GameData.Inst>(4); if (!others.contains(o)) others.add(o); } }
+                    if (x.collisionsEnabled || onlyNew) {
+                        for (int oi = 0; oi < on; oi++) { GameData.Inst o = cand.get(oi); if (o == x || o.dead) continue;
+                            boolean ov = overlaps(x, o);
+                            long key = ((long) x.uid << 32) | (o.uid & 0xffffffffL);
+                            if (!ov && !(onlyNew && !registeredCollisions.isEmpty() && registeredCollisions.contains(key))) continue;
+                            curPairs.add(key);
+                            if (onlyNew && prevPairs.contains(key)) continue;
+                            hit = true; if (!c.inverted) { if (others == null) others = new ArrayList<GameData.Inst>(4); if (!others.contains(o)) others.add(o); } }
+                    }
                     if (hit != c.inverted) { if (kept == null) kept = new ArrayList<GameData.Inst>(4); kept.add(x); } }
                 t.solAll = false; t.sol = kept != null ? kept : Engine.EMPTY_SOL; if (t.container != null) e.syncContainer(t);
                 if (!c.inverted) { ot.solAll = false; ot.sol = others != null ? others : Engine.EMPTY_SOL; if (ot.container != null) e.syncContainer(ot); }
@@ -240,8 +247,17 @@ public final class Lib {
         switch (hot) {
             case 4: { ArrS ar = arr(in); return ar != null && Values.cmp(ar.at(i(a[0]), i(a[1]), 0), i(a[2]), a[3]); }
             case 5: return trig && e.trigPayload != null && e.trigPayload.length > 0 && s(e.trigPayload[0]).equalsIgnoreCase(s(a[0]));
+            case 7: { int k = vi(in, a[0]); return in != null && k < in.vars.length && n(in.vars[k]) != 0; }
+            case 8: { if (in == null) return false; double rad = Math.toRadians(n(a[1])); double d = Math.abs(Math.atan2(Math.sin(in.angle - rad), Math.cos(in.angle - rad))); return d <= Math.toRadians(n(a[0])) + 1e-6; }
             default: { int k = vi(in, a[0]); return in != null && k < in.vars.length && Values.cmp(in.vars[k], i(a[1]), a[2]); }
         }
+    }
+    boolean hasActiveTimers() { return !timers.isEmpty(); }
+    boolean timerFiredKey(GameData.Inst in, String key) {
+        if (in == null || timers.isEmpty()) return false;
+        Map<String, double[]> m = timers.get(in); if (m == null) return false;
+        double[] t = m.get(key);
+        return t != null && t[0] >= t[2];
     }
     public boolean cnd(String fn, GameData.Inst in, Object[] a, Cnd c, boolean trig) {
         switch (fn) {
@@ -387,7 +403,7 @@ public final class Lib {
     }
 
     /** Condition SIDs of enemy (zombie & bandit/NPC) Day_mode detection branches in Game_events 270 (excludes muzzle flashes & flare lighting). */
-    private static boolean isAiVisionDayModeCond(long sid) {
+    static boolean isAiVisionDayModeCond(long sid) {
         return sid == 5457952633185995L || sid == 3608828782645232L
             || sid == 9829635557654864L || sid == 8245876738616621L
             || sid == 609359769525518L  || sid == 710076542660786L
@@ -521,7 +537,7 @@ public final class Lib {
             case "TextBox.acts.SetFocus": case "TextBox.acts.Destroy": if (fn.endsWith("Destroy")) e.destroy(in); return false;
             case "Sprite.acts.StopAnim": if (in != null) in.animStopped = true; return false;
             case "Sprite.acts.SetAnimSpeed": if (in != null) in.animSpeed = n(a[0]); return false;
-            case "Sprite.acts.SetCollisions": if (in != null) in.collisionsEnabled = i(a[0]) != 0; return false;
+            case "Sprite.acts.SetCollisions": if (in != null) { boolean nv = i(a[0]) != 0; if (in.collisionsEnabled != nv) { in.collisionsEnabled = nv; if (in.type.isSolid) markSolidGridDirty(); } } return false;
             case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
             case "system.acts.SetLayerForceOwnTexture": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.forceOwnTexture = i(a[1]) != 0; return false;
@@ -579,7 +595,8 @@ public final class Lib {
             if (name.equals("SetEnabled")) {
                 double[] st = in.beh.get(act.behavior);
                 if (st == null || st.length == 0) { st = new double[1]; in.beh.put(act.behavior, st); }
-                st[0] = i(a[0]) != 0 ? 1 : 0;
+                double nv = i(a[0]) != 0 ? 1 : 0;
+                if (st[0] != nv) { st[0] = nv; if (in.type.isSolid) markSolidGridDirty(); }
                 return false;
             }
             e.note("act " + fn); return false; }
@@ -696,24 +713,24 @@ public final class Lib {
             }
         }
         switch (name) {
-            case "SetX": in.x = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
-            case "SetY": in.y = n(a[0]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
-            case "SetPos": in.x = n(a[0]); in.y = n(a[1]); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
-            case "SetPosToObject": { GameData.Inst o = first(e.data.types.get(i(a[0]))); if (o != null) { double ip = a.length > 1 ? 0 : 0; Object pt = a.length > 1 ? a[1] : (Object) 0.0; double nx = imagePoint(o, pt, true), ny = imagePoint(o, pt, false); in.x = nx; in.y = ny; } return false; }
-            case "SetWidth": in.w = n(a[0]); Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
-            case "SetHeight": in.h = n(a[0]); Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false;
+            case "SetX": in.x = n(a[0]); if (in.type.isSolid) markSolidGridDirty(); return false;
+            case "SetY": in.y = n(a[0]); if (in.type.isSolid) markSolidGridDirty(); return false;
+            case "SetPos": in.x = n(a[0]); in.y = n(a[1]); if (in.type.isSolid) markSolidGridDirty(); return false;
+            case "SetPosToObject": { GameData.Inst o = first(e.data.types.get(i(a[0]))); if (o != null) { Object pt = a.length > 1 ? a[1] : (Object) 0.0; double nx = imagePoint(o, pt, true), ny = imagePoint(o, pt, false); in.x = nx; in.y = ny; if (in.type.isSolid) markSolidGridDirty(); } return false; }
+            case "SetWidth": in.w = n(a[0]); Tilemap.grow(in); if (in.type.isSolid) markSolidGridDirty(); return false;
+            case "SetHeight": in.h = n(a[0]); Tilemap.grow(in); if (in.type.isSolid) markSolidGridDirty(); return false;
             case "SetSize": {
                 double m = isSubMenuText(in) ? SUB_MENU_EXTRA : 1.0;
-                in.w = n(a[0]) * m; in.h = n(a[1]) * m; Tilemap.grow(in); if (e.solidTypes.contains(in.type)) markSolidGridDirty(); return false; }
+                in.w = n(a[0]) * m; in.h = n(a[1]) * m; Tilemap.grow(in); if (in.type.isSolid) markSolidGridDirty(); return false; }
             case "SetScale": {
                 double k = n(a[0]) * (isSubMenuBox(in) ? SUB_MENU_EXTRA : (in.type.index == 266 ? 0.55 : 1.0));
                 GameData.Frame f = frame(in);
-                if (f != null) { in.w = (f.w > 0 ? f.w : in.w) * k; in.h = (f.h > 0 ? f.h : in.h) * k; }
+                if (f != null) { in.w = (f.w > 0 ? f.w : in.w) * k; in.h = (f.h > 0 ? f.h : in.h) * k; if (in.type.isSolid) markSolidGridDirty(); }
                 return false; }
             case "SetAngle": {
                 in.angle = Math.toRadians(n(a[0]));
                 syncBulletAngles(in);
-                if (e.solidTypes.contains(in.type)) markSolidGridDirty();
+                if (in.type.isSolid) markSolidGridDirty();
                 return false; }
             case "SetOpacity": in.opacity = n(a[0]) / 100.0; return false;
             case "SetVisible": in.visible = i(a[0]) != 0; return false;
@@ -771,7 +788,7 @@ public final class Lib {
                 if (frs != null && !frs.isEmpty()) nf = Math.max(0, Math.min(nf, frs.size() - 1));
                 in.frame = nf;
                 applyFrameChange(in, oldF, frame(in));
-                if (e.solidTypes.contains(in.type)) markSolidGridDirty();
+                if (in.type.isSolid) markSolidGridDirty();
                 return false; }
             case "Spawn": { Object pt = a.length > 2 ? a[2] : (Object) 0.0; GameData.Inst o = e.create(e.data.types.get(i(a[0])), s(a[1]), imagePoint(in, pt, true), imagePoint(in, pt, false)); o.angle = in.angle; return false; }
             case "SetText": in.text = s(a[0]); return false;
@@ -1368,6 +1385,7 @@ public final class Lib {
             in.x += Math.cos(st[6]) * d;
             in.y += Math.sin(st[6]) * d;
             st[7] += Math.abs(d);
+            if (in.type.isSolid) markSolidGridDirty();
             return;
         }
         GameData.Inst chaseTarget = zedOutdoor ? zombieChaseTarget(in, name) : null;
@@ -1762,9 +1780,18 @@ public final class Lib {
         return p;
     }
     /** Collision polygon of an instance in world coordinates (x,y pairs): the frame's polygon scaled to the object size, rotated and moved to the origin; a box when the frame has none. */
-    private static double[] worldPoly(GameData.Inst i) {
+    private double[] worldPoly(GameData.Inst i) {
         // Align narrow pole/tree solid bases (t336 f10/f23/f27) with visual trunk/pole bottoms so player's 30x30 feet do not poke below them from above
         if (i.type.index == 336 && i.angle == 0) {
+            if (i.frame == 25 && i.vars != null && i.vars.length > 0) {
+                GameData.Inst owner = e.byUid((int) Values.num(i.vars[0]));
+                if (owner != null && !owner.dead && owner.type.index == 560) {
+                    if (owner.frame == 1) {
+                        return new double[]{owner.x - 10, owner.y - 28, owner.x + 3, owner.y - 28, owner.x + 3, owner.y + 30, owner.x - 10, owner.y + 30};
+                    }
+                    return new double[]{owner.x - 25, owner.y - 8, owner.x + 26, owner.y - 8, owner.x + 26, owner.y + 11, owner.x - 25, owner.y + 11};
+                }
+            }
             if (i.frame == 23) return new double[]{i.x - 7, i.y - 11, i.x + 7, i.y - 11, i.x + 7, i.y + 2, i.x - 7, i.y + 2};
             if (i.frame == 27) return new double[]{i.x - 7, i.y - 10.5, i.x + 21, i.y - 10.5, i.x + 21, i.y + 4, i.x - 7, i.y + 4};
             if (i.frame == 10) return new double[]{i.x - 8, i.y - 10, i.x + 8, i.y - 10, i.x + 8, i.y + 2, i.x - 8, i.y + 2};
@@ -1881,10 +1908,11 @@ public final class Lib {
     private static double[] playerCombatPoly(GameData.Inst p) {
         return new double[]{p.x - 8, p.y - 11, p.x + 8, p.y - 11, p.x + 8, p.y + 11, p.x - 8, p.y + 11};
     }
-    static boolean overlaps(GameData.Inst a, GameData.Inst b) {
+    boolean overlaps(GameData.Inst a, GameData.Inst b) {
         if (!a.collisionsEnabled || !b.collisionsEnabled) return false;
-        double dx = b.x - a.x, dy = b.y - a.y, rr = Math.hypot(a.w, a.h) + Math.hypot(b.w, b.h);
-        if (dx * dx + dy * dy > rr * rr) return false;                                          // cheap reject before any allocation
+        double dx = b.x - a.x, dy = b.y - a.y;
+        double rr = Math.abs(a.w) + Math.abs(a.h) + Math.abs(b.w) + Math.abs(b.h);
+        if (Math.abs(dx) > rr || Math.abs(dy) > rr || dx * dx + dy * dy > rr * rr) return false; // fast sqrt-free broadphase reject
         double[] pa = (a.type.index == 172 && isCombatAttacker(b.type.index)) ? playerCombatPoly(a) : worldPoly(a);
         double[] pb = (b.type.index == 172 && isCombatAttacker(a.type.index)) ? playerCombatPoly(b) : worldPoly(b);
         return polyOverlap(pa, pb);
@@ -2585,7 +2613,6 @@ public final class Lib {
     }
 
     public void updateBehaviors(double dt) {
-        markSolidGridDirty();
         audioTick();
         timerTick(dt);
         animate(dt);
@@ -2695,22 +2722,39 @@ public final class Lib {
         }
     }
     void updatePins() {
-        for (int pass = 0; pass < 3; pass++)
-            for (GameData.Type t : e.pinTypes) for (int b = 0; b < t.bk.length; b++) {
-                if (t.bk[b] != Engine.K_PIN) continue;
-                String name = t.behaviors.get(b);
-                for (int k = 0; k < t.live.size(); k++) {
-                    GameData.Inst in = t.live.get(k);
-                    double[] st = in.beh.get(name);
-                    if (in.dead || st == null || st.length < 5 || isAnyDragging(in)) continue;
-                    GameData.Inst o = e.byUid((int) st[0]);
-                    if (o == null) { in.beh.put(name, new double[0]); continue; }       // pinned-to object was destroyed
-                    double mode = st[1];
-                    if (mode == 0 || mode == 3) { double c = Math.cos(o.angle), sn = Math.sin(o.angle); in.x = o.x + st[2] * c - st[3] * sn; in.y = o.y + st[2] * sn + st[3] * c; }
-                    else if (mode == 1) { in.x = o.x + st[2]; in.y = o.y + st[3]; }
-                    if (mode == 0 || mode == 2 || mode == 3) in.angle = o.angle + st[4];
+        boolean anyTouch = !e.touches.isEmpty();
+        for (int pass = 0; pass < 3; pass++) {
+            boolean moved = false;
+            for (int ti = 0, tn = e.pinTypes.size(); ti < tn; ti++) {
+                GameData.Type t = e.pinTypes.get(ti);
+                List<GameData.Inst> live = t.live;
+                int ln = live.size();
+                if (ln == 0) continue;
+                boolean checkDrag = anyTouch && t.hasDrag;
+                for (int b = 0; b < t.bk.length; b++) {
+                    if (t.bk[b] != Engine.K_PIN) continue;
+                    String name = t.behaviors.get(b);
+                    for (int k = 0; k < ln; k++) {
+                        GameData.Inst in = live.get(k);
+                        if (in.dead) continue;
+                        double[] st = in.beh.get(name);
+                        if (st == null || st.length < 5 || (checkDrag && isAnyDragging(in))) continue;
+                        GameData.Inst o = e.byUid((int) st[0]);
+                        if (o == null) { in.beh.put(name, new double[0]); continue; }       // pinned-to object was destroyed
+                        double ox = in.x, oy = in.y, oa = in.angle;
+                        double mode = st[1];
+                        if (mode == 0 || mode == 3) { double c = Math.cos(o.angle), sn = Math.sin(o.angle); in.x = o.x + st[2] * c - st[3] * sn; in.y = o.y + st[2] * sn + st[3] * c; }
+                        else if (mode == 1) { in.x = o.x + st[2]; in.y = o.y + st[3]; }
+                        if (mode == 0 || mode == 2 || mode == 3) in.angle = o.angle + st[4];
+                        if (in.x != ox || in.y != oy || in.angle != oa) {
+                            moved = true;
+                            if (t.isSolid) markSolidGridDirty();
+                        }
+                    }
                 }
             }
+            if (!moved) break;
+        }
     }
     private final Map<String, String> kinds = new HashMap<String, String>();
     private String kindOf(GameData.Type t, int b) {

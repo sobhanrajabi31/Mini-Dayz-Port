@@ -27,6 +27,8 @@ public final class GameData {
         public List<String> behAll = new ArrayList<String>();             // every behaviour slot of an instance (family behaviours first), aligned with the layout data
         // ---- engine (phase 3) ----
         public boolean global;                                          // instances survive layout changes
+        public boolean isSolid, hasDrag, isDepthObstacle, isCarOrBuilding;
+        public int treeIdx = -1;
         public int[] bk = new int[0];                                   // behaviour kind per behaviour (engine constants)
         public int index, instVarCount; public List<String> behaviors = new ArrayList<String>();
         public List<String> behaviorKinds = new ArrayList<String>();   // refs-table name of each behaviour

@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.9";
+    public static final String PORT_VERSION = "1.2.10";
     public static final int BTN_SHOW_FPS = 9901;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -63,6 +63,60 @@ public final class Engine {
     final Map<GameData.Type, GameData.Inst> defaults = new HashMap<GameData.Type, GameData.Inst>();
     final Map<String, Boolean> groupState = new HashMap<String, Boolean>();      // runtime overrides (lower-case name)
     final Map<String, Boolean> groupInitial = new HashMap<String, Boolean>();    // initial state from the event sheets
+    private final Map<String, Integer> groupIds = new HashMap<String, Integer>();
+    private boolean[] groupActive = new boolean[128];
+    private boolean[] groupInitArr = new boolean[128];
+    private int groupCount;
+    private GameData.Layer lyBuildings, lyBuildingsBg, lyBuildingsBaseTop, lyItemsOnGround, lyRain, lyGuiElements, lyMenuElements, lyUpdateElements, lyAchieves, lyTest;
+    private void cacheLayoutLayers() {
+        lyBuildings = lyBuildingsBg = lyBuildingsBaseTop = lyItemsOnGround = lyRain = lyGuiElements = lyMenuElements = lyUpdateElements = lyAchieves = lyTest = null;
+        if (layout == null) return;
+        for (int k = 0, n = layout.layers.size(); k < n; k++) {
+            GameData.Layer l = layout.layers.get(k);
+            String nm = l.name;
+            if (nm.equalsIgnoreCase("Buildings")) lyBuildings = l;
+            else if (nm.equalsIgnoreCase("Buildings_bg")) lyBuildingsBg = l;
+            else if (nm.equalsIgnoreCase("Buildings_base_top")) lyBuildingsBaseTop = l;
+            else if (nm.equalsIgnoreCase("items_on_ground")) lyItemsOnGround = l;
+            else if (nm.equalsIgnoreCase("Rain")) lyRain = l;
+            else if (nm.equalsIgnoreCase("GUI_elements")) lyGuiElements = l;
+            else if (nm.equalsIgnoreCase("menu_elements")) lyMenuElements = l;
+            else if (nm.equalsIgnoreCase("update_elements")) lyUpdateElements = l;
+            else if (nm.equalsIgnoreCase("achieves")) lyAchieves = l;
+            else if (nm.equalsIgnoreCase("test")) lyTest = l;
+        }
+    }
+    private int getOrCreateGroupId(String lowerName) {
+        Integer id = groupIds.get(lowerName);
+        if (id != null) return id;
+        int nid = groupCount++;
+        if (nid >= groupActive.length) {
+            int cap = groupActive.length * 2;
+            groupActive = Arrays.copyOf(groupActive, cap);
+            groupInitArr = Arrays.copyOf(groupInitArr, cap);
+        }
+        groupIds.put(lowerName, nid);
+        return nid;
+    }
+    private void syncGroupArrayFromMaps() {
+        System.arraycopy(groupInitArr, 0, groupActive, 0, groupCount);
+        for (Map.Entry<String, Boolean> en : groupState.entrySet()) {
+            int id = getOrCreateGroupId(en.getKey());
+            groupActive[id] = Boolean.TRUE.equals(en.getValue());
+        }
+    }
+    private void resetCondCaches(List<Event> evs) {
+        for (int k = 0, n = evs.size(); k < n; k++) {
+            Event e = evs.get(k);
+            if (e.kind != EventModel.EV_BLOCK) continue;
+            for (int i = 0, cn = e.conds.size(); i < cn; i++) {
+                Cnd c = e.conds.get(i);
+                c.nextEveryTime = Double.NaN;
+                c.lastTriggerTick = -10;
+            }
+            if (!e.subs.isEmpty()) resetCondCaches(e.subs);
+        }
+    }
     String pendingLayout; int nextUid = 1000000; boolean elseRan;
     public Map<String, Integer> fnCalls;                                 // debugging: how often each function was called
     /** Calls a game function by name (like the Function plugin's Call function action). */
@@ -334,6 +388,9 @@ public final class Engine {
         }
         for (GameData.Type t : data.types) if (Lib.isSingleton(t.plugin)) { GameData.Inst i = new GameData.Inst(); i.type = t; i.uid = nextUid++; i.vars = new Object[t.instVarCount]; t.live.add(i); }
         globals.clear(); globals.putAll(g); groupState.clear(); groupState.putAll(gs);
+        syncGroupArrayFromMaps();
+        for (int k = 0; k < ev.sheets.size(); k++) resetCondCaches(ev.sheets.get(k).events);
+        cacheLayoutLayers();
         scrollX = sx; scrollY = sy; time = tm; nextUid = Math.max(nextUid, nu); timeScale = ts; elseRan = er;
         active.clear(); activate(layout.sheet);
         if (v3) lib.loadBehLists(in);
@@ -341,8 +398,11 @@ public final class Engine {
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
+        sweptTrees.clear();
+        sweptBushes.clear();
         for (int k = 0; k < order.size(); k++) {
             GameData.Inst zi = order.get(k);
             if (!zi.dead && isZombieEye(zi.type.index)) seenZedEyes.add(zi.uid);
@@ -594,6 +654,7 @@ public final class Engine {
         if (!inOverlay) {
             unlocksCurrentDisabled = false;
             unlocksCharsAligned = false;
+            centerMenuScreen(menuElLy, ul, testLy);
             return;
         }
         double[] atl = screenToLayer(achLy, 0, 0);
@@ -658,7 +719,7 @@ public final class Engine {
                 if (dt.dead || dt.layer != achLy) continue;
                 dt.w = Math.min(520.0, aw - 48.0);
                 dt.x = cx;
-                dt.y = inChars ? (cy + 44.0) : (cy + 50.0);
+                dt.y = inChars ? (cy + 48.0) : (cy + 50.0);
                 dt.halign = 1;
             }
             // Center Select/Current button (t623 v0==228), align its label (t408 v0==1) to exact ImagePoint 1, and enforce Current disabled lock
@@ -673,7 +734,7 @@ public final class Engine {
             int equippedSkin = (int) Values.num(globals.get("Player_skin_type"));
             List<GameData.Inst> btns = data.types.get(623).live;
             GameData.Inst selectBtn = null;
-            double btnY = Math.min(cy + 102.0, (abr[1] - 48.0) - 26.0);
+            double btnY = Math.min(inChars ? (cy + 104.0) : (cy + 102.0), (abr[1] - 48.0) - (inChars ? 24.0 : 26.0));
             for (int k = 0; k < btns.size(); k++) {
                 GameData.Inst b = btns.get(k);
                 if (!b.dead && b.layer == achLy && b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 228) {
@@ -761,7 +822,7 @@ public final class Engine {
                 }
                 if (liveFrames >= 10 && strip != null && !unlocksCharsAligned) {
                     double targetLeft = atl[0] + 68.0;
-                    double targetY = Math.max(atl[1] + 54.0, cy - 76.0);
+                    double targetY = Math.max(atl[1] + 106.0, cy - 42.0);
                     double dx = targetLeft - minX;
                     double dy = targetY - (sumY / liveFrames);
                     for (int k = 0; k < chars.size(); k++) { GameData.Inst ch = chars.get(k); if (!ch.dead && ch.layer == achLy) { ch.x += dx; ch.y += dy; } }
@@ -776,6 +837,34 @@ public final class Engine {
                     strip.w = 2.0 * ((brT[0] - tlT[0]) + travel);
                     lib.refreshPinsTo(strip);
                     unlocksCharsAligned = true;
+                }
+                // Anchor description text (t677) and Select/Current button (t623) cleanly below the actual portrait frame bottoms so they never overlap
+                double maxFrameBot = -1e18;
+                for (int k = 0; k < frames.size(); k++) {
+                    GameData.Inst fr = frames.get(k);
+                    if (fr.dead || fr.layer != achLy) continue;
+                    double bot = fr.y + (1.0 - fr.hy) * Math.abs(fr.h);
+                    if (bot > maxFrameBot) maxFrameBot = bot;
+                }
+                if (maxFrameBot > -1e17) {
+                    double descTop = maxFrameBot + 10.0;
+                    for (int k = 0; k < descs.size(); k++) {
+                        GameData.Inst dt = descs.get(k);
+                        if (dt.dead || dt.layer != achLy) continue;
+                        dt.y = descTop + dt.hy * Math.abs(dt.h);
+                    }
+                    double charBtnY = Math.min((abr[1] - 48.0) - 22.0, Math.max(descTop + 98.0, cy + 124.0));
+                    if (selectBtn != null) {
+                        selectBtn.y = charBtnY;
+                        for (int k = 0; k < labels.size(); k++) {
+                            GameData.Inst lb = labels.get(k);
+                            if (lb.dead || lb.layer != achLy) continue;
+                            if (lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == 1) {
+                                lb.x = lib.imagePoint(selectBtn, 1.0, true);
+                                lb.y = lib.imagePoint(selectBtn, 1.0, false);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -842,7 +931,7 @@ public final class Engine {
                 padAnim = 0.0;
                 padCloseAnim = 0.0;
                 padCurOffY = 0.0;
-                invDimAlpha = 0.0; pauseDimAlpha = 0.0;
+                invDimAlpha = 0.0; pauseDimAlpha = 0.0; perkDimAlpha = 0.0;
                 if (padReady) lib.playSimpleSound("pad_open", 0.0);
             }
             if (!padReady && contentLoaded) {
@@ -1054,7 +1143,7 @@ public final class Engine {
             if (it.dead || (isMap && it.y < -400)) continue;
             double d = Math.hypot(it.x - px, it.y - py);
             if (d > 100.0 || d >= bestDist) continue;
-            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 5; }
+            if (lib.hasLosTo(pb, "interactor", it) || lib.overlaps(pcb, it)) { bestDist = d; bestAction = 5; }
         }
         // 6: ground gear/weapon item (t909: v0==0 && v5<=0)
         List<GameData.Inst> l909 = data.types.get(909).live;
@@ -1064,7 +1153,7 @@ public final class Engine {
             if (it.vars == null || it.vars.length <= 5 || Values.num(it.vars[0]) != 0 || Values.num(it.vars[5]) > 0) continue;
             double d = Math.hypot(it.x - px, it.y - py);
             if (d > 100.0 || d >= bestDist) continue;
-            if (lib.hasLosTo(pb, "interactor", it) || Lib.overlaps(pcb, it)) { bestDist = d; bestAction = 6; }
+            if (lib.hasLosTo(pb, "interactor", it) || lib.overlaps(pcb, it)) { bestDist = d; bestAction = 6; }
         }
         // 1: bunker / boat / special interact (t940 — nearest t940 overall must have v1!=0 to match t505 tap's PickDistance)
         GameData.Inst near940 = null; double near940D = Double.MAX_VALUE;
@@ -1103,7 +1192,7 @@ public final class Engine {
             if (d < near232D) { near232D = d; near232 = it; }
         }
         if (near232 != null && near232D <= 55.0 && near232D < bestDist
-                && (lib.hasLosTo(pb, "interactor", near232) || Lib.overlaps(pcb, near232))) {
+                && (lib.hasLosTo(pb, "interactor", near232) || lib.overlaps(pcb, near232))) {
             bestDist = near232D; bestAction = 3; bestTrunk = near232;
         }
         // 4: waterpump (t435)
@@ -1129,7 +1218,7 @@ public final class Engine {
             if (d < near854D) { near854D = d; near854 = it; }
         }
         if (near854 != null && near854D <= 100.0 && near854D < bestDist
-                && (lib.hasLosTo(pb, "interactor", near854) || Lib.overlaps(pcb, near854))) {
+                && (lib.hasLosTo(pb, "interactor", near854) || lib.overlaps(pcb, near854))) {
             bestDist = near854D; bestAction = 8;
         }
         // 7: chop tree (t336 frame 10, only when holding an axe: pcb.v3==0 && (pcb.v4==1 || pcb.v4==5))
@@ -1172,7 +1261,7 @@ public final class Engine {
             invAnim = 0.0;
             invSlideT = 0.0;
             invTargetY = bg.y;
-            padDimAlpha = 0.0; pauseDimAlpha = 0.0;
+            padDimAlpha = 0.0; pauseDimAlpha = 0.0; perkDimAlpha = 0.0;
             lib.playSimpleSound("geardrop1", -2.5);
         } else if (!invNowOpen && invWasOpen) {
             invWasOpen = false;
@@ -1264,6 +1353,153 @@ public final class Engine {
             if (!l.dead && l.vars != null && l.vars.length > 0 && (int) Values.num(l.vars[0]) == BTN_SHOW_FPS) {
                 l.text = label;
                 l.textCache = null;
+            }
+        }
+    }
+
+    /** Locks the Mini DAYZ logo (t404) cleanly in the top sky/city header and vertically centers the active menu button stack in the open band above the 48px copyright bar. */
+    private void centerMenuScreen(GameData.Layer menuElLy, GameData.Layer ul, GameData.Layer testLy) {
+        if (layout == null || !layout.name.equals("Menu")) return;
+        // Identify which layer holds the currently active menu buttons (menu_elements for normal menus, test for menu_draw_stick)
+        GameData.Layer btnLy = null;
+        List<GameData.Inst> allBtns = data.types.get(623).live;
+        List<GameData.Inst> activeBtns = new ArrayList<GameData.Inst>(8);
+        for (int k = 0, n = allBtns.size(); k < n; k++) {
+            GameData.Inst b = allBtns.get(k);
+            if (b.dead || !b.visible || b.layer == null || b.y < 0) continue;
+            if (b.layer == menuElLy) {
+                btnLy = menuElLy;
+                activeBtns.add(b);
+            }
+        }
+        if (activeBtns.isEmpty() && testLy != null) {
+            for (int k = 0, n = allBtns.size(); k < n; k++) {
+                GameData.Inst b = allBtns.get(k);
+                if (b.dead || !b.visible || b.layer != testLy || b.y < 0) continue;
+                btnLy = testLy;
+                activeBtns.add(b);
+            }
+        }
+        if (activeBtns.isEmpty() || btnLy == null) return;
+
+        double[] tl = screenToLayer(btnLy, 0, 0);
+        double[] br = screenToLayer(btnLy, viewW, viewH);
+
+        // Check if the Mini DAYZ title logo (t404) is visible and stationary (not mid-slide during from_loader / loader_pic_setup)
+        GameData.Inst logo = null;
+        if (ul != null && btnLy == menuElLy) {
+            List<GameData.Inst> logos = data.types.get(404).live;
+            for (int k = 0, n = logos.size(); k < n; k++) {
+                GameData.Inst lg = logos.get(k);
+                if (lg.dead || !lg.visible || lg.opacity <= 0.05 || lg.layer != ul) continue;
+                double[] bst = lg.beh.get("Bullet");
+                boolean sliding = bst != null && bst.length > 5 && bst[5] != 0;
+                if (!sliding) { logo = lg; break; }
+            }
+        }
+
+        // Keep t404 pinned in the top dark red/black sky header across all sub-menus (never drag it down into the map)
+        if (logo != null) {
+            double[] ulTl = screenToLayer(ul, 0, 0);
+            double logoH = Math.abs(logo.h);
+            double targetLogoCenterScreenY = Math.max(36.0, Math.min(44.0, viewH * 0.115));
+            double targetLogoY = ulTl[1] + targetLogoCenterScreenY + (logo.hy - 0.5) * logoH;
+            if (Math.abs(logo.y - targetLogoY) > 0.25) logo.y = targetLogoY;
+        }
+
+        double bandTop = logo != null ? (tl[1] + 82.0) : (tl[1] + 16.0);
+        double bandBot = br[1] - 48.0; // leave exact clearance above the 48px black copyright footer
+        double bandH = Math.max(110.0, bandBot - bandTop);
+
+        // Pair each button with its label (t408) before shifting
+        List<GameData.Inst> allLbls = data.types.get(408).live;
+        List<GameData.Inst> pairedLbls = new ArrayList<GameData.Inst>(activeBtns.size());
+        for (int k = 0; k < activeBtns.size(); k++) {
+            GameData.Inst b = activeBtns.get(k);
+            int bid = (b.vars != null && b.vars.length > 0) ? (int) Values.num(b.vars[0]) : -1;
+            GameData.Inst match = null;
+            double bestD = 32.0;
+            for (int j = 0, ln = allLbls.size(); j < ln; j++) {
+                GameData.Inst lb = allLbls.get(j);
+                if (lb.dead || lb.layer != btnLy) continue;
+                if (bid == BTN_SHOW_FPS && lb.vars != null && lb.vars.length > 0 && (int) Values.num(lb.vars[0]) == bid) {
+                    match = lb; break;
+                }
+                double dx = Math.abs(lb.x - b.x), dy = Math.abs((lb.y + (0.5 - lb.hy) * lb.h) - (b.y + (0.5 - b.hy) * b.h));
+                if (dx < 50.0 && dy < bestD) { bestD = dy; match = lb; }
+            }
+            pairedLbls.add(match);
+        }
+
+        // Detect single-column stack vs multi-column (e.g. menu_draw_language) and gently compact pitch if too tall
+        boolean singleCol = true;
+        double refX = activeBtns.get(0).x;
+        for (int k = 1; k < activeBtns.size(); k++) {
+            if (Math.abs(activeBtns.get(k).x - refX) > 20.0) { singleCol = false; break; }
+        }
+        if (singleCol && activeBtns.size() >= 2) {
+            int bn = activeBtns.size();
+            for (int i = 1; i < bn; i++) {
+                GameData.Inst kb = activeBtns.get(i), kl = pairedLbls.get(i);
+                int j = i - 1;
+                while (j >= 0 && activeBtns.get(j).y > kb.y) {
+                    activeBtns.set(j + 1, activeBtns.get(j));
+                    pairedLbls.set(j + 1, pairedLbls.get(j));
+                    j--;
+                }
+                activeBtns.set(j + 1, kb);
+                pairedLbls.set(j + 1, kl);
+            }
+            double bh = Math.abs(activeBtns.get(0).h);
+            double maxBtnSpan = bandH - 10.0;
+            double wantPitch = Math.min(34.0, Math.max(26.0, (maxBtnSpan - bh) / (bn - 1)));
+            double targetPitch = Math.min(34.0, Math.max(28.0, Values.num(globals.get("Menu_btn_margins"))));
+            if (targetPitch <= 10.0) targetPitch = 32.0;
+            if ((bn - 1) * targetPitch + bh > maxBtnSpan) targetPitch = wantPitch;
+            double y0 = activeBtns.get(0).y;
+            for (int k = 0; k < bn; k++) {
+                double ny = y0 + k * targetPitch;
+                double ddy = ny - activeBtns.get(k).y;
+                if (Math.abs(ddy) > 0.25) {
+                    activeBtns.get(k).y = ny;
+                    GameData.Inst lb = pairedLbls.get(k);
+                    if (lb != null) lb.y += ddy;
+                }
+            }
+        }
+
+        double minTop = 1e18, maxBot = -1e18;
+        for (int k = 0; k < activeBtns.size(); k++) {
+            GameData.Inst b = activeBtns.get(k);
+            double ah = Math.abs(b.h);
+            double top = b.y - b.hy * ah;
+            double bot = top + ah;
+            if (top < minTop) minTop = top;
+            if (bot > maxBot) maxBot = bot;
+        }
+        double btnSpan = maxBot - minTop;
+        double targetBtnTop = bandTop + Math.max(0.0, (bandH - btnSpan) * 0.5);
+        double shiftY = targetBtnTop - minTop;
+        if (Math.abs(shiftY) > 0.25) {
+            for (int k = 0; k < activeBtns.size(); k++) {
+                activeBtns.get(k).y += shiftY;
+                GameData.Inst lb = pairedLbls.get(k);
+                if (lb != null) lb.y += shiftY;
+            }
+        }
+        // Keep unlock notification badges (t745 / t851) anchored to ImagePoint 2 of Unlocks button (t623 v0==20)
+        if (btnLy == menuElLy && data.types.size() > 851) {
+            GameData.Inst unlocksBtn = null;
+            for (int k = 0; k < activeBtns.size(); k++) {
+                GameData.Inst b = activeBtns.get(k);
+                if (b.vars != null && b.vars.length > 0 && (int) Values.num(b.vars[0]) == 20) { unlocksBtn = b; break; }
+            }
+            if (unlocksBtn != null) {
+                double bx2 = lib.imagePoint(unlocksBtn, 2.0, true), by2 = lib.imagePoint(unlocksBtn, 2.0, false);
+                List<GameData.Inst> l745 = data.types.get(745).live;
+                for (int k = 0; k < l745.size(); k++) { GameData.Inst ic = l745.get(k); if (!ic.dead && ic.layer == menuElLy) { ic.x = bx2; ic.y = by2; } }
+                List<GameData.Inst> l851 = data.types.get(851).live;
+                for (int k = 0; k < l851.size(); k++) { GameData.Inst ic = l851.get(k); if (!ic.dead && ic.layer == menuElLy) { ic.x = bx2; ic.y = by2; } }
             }
         }
     }
@@ -1385,7 +1621,7 @@ public final class Engine {
                 pauseWasOpen = true;
                 pauseAnim = 0.0;
                 pauseCurOffY = 0.0;
-                invDimAlpha = 0.0; padDimAlpha = 0.0;
+                invDimAlpha = 0.0; padDimAlpha = 0.0; perkDimAlpha = 0.0;
                 lib.playSimpleSound("pad_page", -2.0);
             }
             if (pauseAnim < 1.0) {
@@ -1463,6 +1699,115 @@ public final class Engine {
         } else if (pauseDimInst != null) {
             pauseDimInst.visible = false;
             pauseDimInst.opacity = 0.0;
+        }
+    }
+    private boolean perkWasOpen;
+    private int perkLastTab = -1;
+    private double perkAnim = 1.0, perkCurOffY = 0.0, perkDimAlpha = 0.0;
+    private GameData.Inst perkDimInst;
+    private final Map<Integer, Double> perkBaseOp = new HashMap<Integer, Double>();
+    private static final int[] PERK_UI_TYPES = { 625, 654, 544, 598, 648, 408, 543, 597, 747, 748, 749 };
+    /** Adds the same smooth darkened backdrop dim, cubic ease-out rise & fade (preserving unlearned perk icon opacity), and tactile audio to the Perks & Stats menu (perkmenu_on / Perkmenu_tab). */
+    private void syncPerksMenuFeel() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        boolean isOpen = Values.num(globals.get("perkmenu_on")) != 0;
+        int curTab = (int) Values.num(globals.get("Perkmenu_tab"));
+        double stepDt = rawDt > 0 ? rawDt : 0.016;
+        if (isOpen) {
+            if (!perkWasOpen) {
+                perkWasOpen = true;
+                perkLastTab = curTab;
+                perkAnim = 0.0;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                invDimAlpha = 0.0; padDimAlpha = 0.0; pauseDimAlpha = 0.0;
+                lib.playSimpleSound("pad_page", -2.0);
+            } else if (curTab != perkLastTab) {
+                perkLastTab = curTab;
+                perkAnim = 0.30;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                lib.playSimpleSound("pad_page", -4.0);
+            }
+            if (perkAnim < 1.0) {
+                perkAnim = Math.min(1.0, perkAnim + stepDt / 0.18);
+                double rem = 1.0 - perkAnim;
+                double ease = 1.0 - rem * rem * rem;
+                double wantOffY = (1.0 - ease) * 18.0;
+                double deltaY = wantOffY - perkCurOffY;
+                for (int ti = 0; ti < PERK_UI_TYPES.length; ti++) {
+                    List<GameData.Inst> list = data.types.get(PERK_UI_TYPES[ti]).live;
+                    for (int k = 0, n = list.size(); k < n; k++) {
+                        GameData.Inst in = list.get(k);
+                        if (in.dead || in == perkDimInst || in.layer == null || !in.layer.name.equalsIgnoreCase("GUI_elements")) continue;
+                        if (Math.abs(deltaY) > 1e-4 && !isPinnedToAny(in)) in.y += deltaY;
+                        Double base = perkBaseOp.get(in.uid);
+                        if (base == null) {
+                            base = in.opacity;
+                            perkBaseOp.put(in.uid, base);
+                        }
+                        in.opacity = base * ease;
+                    }
+                }
+                perkCurOffY = wantOffY;
+            }
+            perkDimAlpha = Math.min(0.45, perkDimAlpha + stepDt * (0.45 / 0.18));
+        } else {
+            if (perkWasOpen) {
+                perkWasOpen = false;
+                perkLastTab = -1;
+                perkAnim = 1.0;
+                perkCurOffY = 0.0;
+                perkBaseOp.clear();
+                lib.playSimpleSound("pad_page", -3.0);
+            }
+            if (perkDimAlpha > 0.0) {
+                perkDimAlpha = Math.max(0.0, perkDimAlpha - stepDt * (0.45 / 0.16));
+            }
+        }
+        if (perkDimAlpha > 0.004) {
+            GameData.Layer pLy = lyGuiElements;
+            if (pLy == null) {
+                for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("GUI_elements")) { pLy = layout.layers.get(k); break; }
+            }
+            if (pLy != null) {
+                int minIdx = pLy.insts.size();
+                for (int ti = 0; ti < 2; ti++) {
+                    List<GameData.Inst> anchors = data.types.get(PERK_UI_TYPES[ti]).live;
+                    for (int k = 0, n = anchors.size(); k < n; k++) {
+                        GameData.Inst a = anchors.get(k);
+                        if (a.dead || a.layer != pLy) continue;
+                        int idx = pLy.insts.indexOf(a);
+                        if (idx >= 0 && idx < minIdx) minIdx = idx;
+                    }
+                }
+                if (minIdx == pLy.insts.size()) minIdx = 0;
+                if (perkDimInst == null || perkDimInst.dead || perkDimInst.layer != pLy) {
+                    GameData.Type t333 = data.types.get(333);
+                    GameData.Inst tpl = defaults.get(t333);
+                    GameData.Inst dim = tpl != null ? tpl.copy() : new GameData.Inst();
+                    dim.type = t333; dim.uid = nextUid++; dim.dead = false;
+                    dim.visible = true; dim.angle = 0; dim.hx = 0; dim.hy = 0;
+                    dim.layer = pLy;
+                    pLy.insts.add(Math.max(0, minIdx), dim);
+                    perkDimInst = dim;
+                } else {
+                    int dimIdx = pLy.insts.indexOf(perkDimInst);
+                    if (dimIdx > minIdx) {
+                        pLy.insts.remove(perkDimInst);
+                        if (minIdx > pLy.insts.size()) minIdx = pLy.insts.size();
+                        pLy.insts.add(Math.max(0, minIdx), perkDimInst);
+                    }
+                }
+                double[] tl = screenToLayer(pLy, 0, 0), br = screenToLayer(pLy, viewW, viewH);
+                perkDimInst.x = tl[0] - 40.0; perkDimInst.y = tl[1] - 40.0;
+                perkDimInst.w = (br[0] - tl[0]) + 80.0; perkDimInst.h = (br[1] - tl[1]) + 80.0;
+                perkDimInst.opacity = perkDimAlpha;
+                perkDimInst.visible = true;
+            }
+        } else if (perkDimInst != null) {
+            perkDimInst.visible = false;
+            perkDimInst.opacity = 0.0;
         }
     }
     private void updateStick() {
@@ -1614,10 +1959,28 @@ public final class Engine {
         return false;
     }
 
-    /** Ensures active night darkness overlay (t231) and NVG tint overlay (t701) cover ultra-wide Android viewports
-     *  completely and keeps t231 at the bottom of layer 'night' so Destination-Out lights (t252/t254/t657/t822) always carve it cleanly. */
+    /** Ensures active night darkness overlay (t231), NVG tint (t701), and fullscreen fade covers (t333 on Loading/Death/Menu) cover ultra-wide Android viewports completely. */
     private void syncNightOverlayBounds() {
-        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        if (layout == null) return;
+        if (data.types.size() > 333) {
+            List<GameData.Inst> fades = data.types.get(333).live;
+            for (int k = 0, n = fades.size(); k < n; k++) {
+                GameData.Inst o = fades.get(k);
+                if (o.dead || !o.visible || o.opacity <= 0.004 || o.layer == null || o == invDimInst || o == padDimInst || o == pauseDimInst) continue;
+                String ln = o.layer.name;
+                boolean coverLayer = ln.equalsIgnoreCase("Deadscreen") || ln.equalsIgnoreCase("fade")
+                        || ln.equalsIgnoreCase("menu_elements") || ln.equalsIgnoreCase("update_elements");
+                if (coverLayer && Math.abs(o.w) > 100.0 && Math.abs(o.h) > 100.0) {
+                    double[] tl = screenToLayer(o.layer, 0, 0), br = screenToLayer(o.layer, viewW, viewH);
+                    double wantW = (br[0] - tl[0]) + 80.0;
+                    double wantH = (br[1] - tl[1]) + 80.0;
+                    o.w = wantW; o.h = wantH;
+                    o.x = (tl[0] - 40.0) + o.hx * wantW;
+                    o.y = (tl[1] - 40.0) + o.hy * wantH;
+                }
+            }
+        }
+        if (!layout.name.equals("Map") && !layout.name.equals("Tutorial")) return;
         double baseW = Math.max(viewW, 100.0);
         double baseH = Math.max(viewH, 100.0);
         if (data.types.size() > 231) {
@@ -1792,6 +2155,44 @@ public final class Engine {
             hands.x = pb.x; hands.y = pb.y;
         }
     }
+    /** Synchronizes ground and equipped clothing heat bonus (FAM_t909 v8 = maxHeat*cond/100) and player stats t172 vars[27/28/29] when item condition changes. */
+    private void syncClothingHeat() {
+        if (layout == null || !layout.name.equals("Map") || data.types.size() <= 909) return;
+        GameData.Type fam909 = data.types.get(909);
+        List<GameData.Inst> clothes = fam909.live;
+        for (int k = 0, n = clothes.size(); k < n; k++) {
+            GameData.Inst it = clothes.get(k);
+            if (it.dead || it.vars == null) continue;
+            Integer off = it.type.famVarOff.get(fam909);
+            if (off == null) continue;
+            int condIdx = off + 6, heatIdx = off + 8, maxIdx = off + 9;
+            if (maxIdx >= it.vars.length) continue;
+            double maxHeat = Values.num(it.vars[maxIdx]);
+            if (maxHeat < 0.0) continue;
+            double cond = Math.max(0.0, Math.min(100.0, Values.num(it.vars[condIdx])));
+            double wantHeat = (maxHeat / 100.0) * cond;
+            if (Math.abs(Values.num(it.vars[heatIdx]) - wantHeat) > 1e-4) {
+                it.vars[heatIdx] = wantHeat;
+            }
+        }
+        GameData.Inst pc = firstLive(172);
+        if (pc != null && !pc.dead && pc.vars != null && pc.vars.length > 29) {
+            int[] uidVars = { 8, 18, 20 };
+            int[] heatVars = { 27, 28, 29 };
+            for (int s = 0; s < 3; s++) {
+                int uid = (int) Values.num(pc.vars[uidVars[s]]);
+                if (uid <= 0) continue;
+                GameData.Inst eq = byUid(uid);
+                if (eq == null || eq.dead || eq.vars == null) continue;
+                Integer off = eq.type.famVarOff.get(fam909);
+                if (off == null || off + 8 >= eq.vars.length) continue;
+                double hVal = Values.num(eq.vars[off + 8]);
+                if (Math.abs(Values.num(pc.vars[heatVars[s]]) - hVal) > 1e-4) {
+                    pc.vars[heatVars[s]] = hVal;
+                }
+            }
+        }
+    }
     /** Reaps orphaned zombie eyes/HP bars, keeps every NPC skin & HP bar strictly locked to its body, and unlocks gui_target(t500) on death. */
     private void syncNpcAndTargeter() {
         if (layout == null || !layout.name.equals("Map")) return;
@@ -1960,6 +2361,50 @@ public final class Engine {
         689, 690, 692, 693, 699, 702, 776, 788, 789, 805, 806, 812, 813, 821, 857, 858, 859
     };
     /** All non-building movement-blocking world obstacles that depth-sort dynamically in front of / behind the player. */
+    private static final int[] NPC_EXTRA_TYPES = { 710, 847, 469, 892, 540, 243, 549, 827, 522 };
+    private final double[] npcX = new double[256];
+    private final double[] npcY = new double[256];
+    private int npcCount = 0;
+    private void collectNearbyNpcs(double px, double py) {
+        npcCount = 0;
+        if (data.types.size() > 941) {
+            List<GameData.Inst> f941 = data.types.get(941).live;
+            for (int k = 0, n = f941.size(); k < n && npcCount < npcX.length; k++) {
+                GameData.Inst np = f941.get(k);
+                if (np.dead || !np.visible || np.y < -400) continue;
+                if (Math.abs(np.x - px) > 560 || Math.abs(np.y - py) > 400) continue;
+                npcX[npcCount] = np.x;
+                npcY[npcCount] = np.y + Math.max(0.0, (1.0 - np.hy) * Math.abs(np.h) * 0.5);
+                npcCount++;
+            }
+        }
+        for (int ti = 0; ti < NPC_EXTRA_TYPES.length && npcCount < npcX.length; ti++) {
+            int tid = NPC_EXTRA_TYPES[ti];
+            if (tid >= data.types.size()) continue;
+            List<GameData.Inst> list = data.types.get(tid).live;
+            for (int k = 0, n = list.size(); k < n && npcCount < npcX.length; k++) {
+                GameData.Inst np = list.get(k);
+                if (np.dead || !np.visible || np.y < -400) continue;
+                if (Math.abs(np.x - px) > 560 || Math.abs(np.y - py) > 400) continue;
+                npcX[npcCount] = np.x;
+                npcY[npcCount] = np.y + Math.max(0.0, (1.0 - np.hy) * Math.abs(np.h) * 0.5);
+                npcCount++;
+            }
+        }
+    }
+    private boolean hasNpcBehind(double cx, double baseY, double hw) {
+        double reachX = hw + 22.0;
+        for (int k = 0; k < npcCount; k++) {
+            if (Math.abs(npcX[k] - cx) <= reachX && npcY[k] <= baseY) return true;
+        }
+        return false;
+    }
+    private GameData.Layer chooseDepthLayer(double pbY, double cx, double baseY, double hw,
+                                          GameData.Layer fg, GameData.Layer bg, GameData.Layer bt) {
+        if (pbY <= baseY) return fg;
+        if (bt != null && !hasNpcBehind(cx, baseY, hw)) return bt;
+        return bg;
+    }
     private static final int[] DEPTH_OBSTACLE_TYPES = {
         // Street furniture, benches, dumpsters, roadblocks, sandbags, barricades, barriers, waterpumps, campfires, tents
         306, 305, 309, 860, 560, 887, 888, 435, 253, 862, 390, 691, 694, 797, 861, 863,
@@ -1971,8 +2416,9 @@ public final class Engine {
     };
     private static final double[] SPAWN_RADII = { 36, 68, 104, 144, 188, 236, 290, 350 };
     private static final double[] TREE_RADII = { 48, 84, 124, 168, 216, 268 };
-    private double lastTreeSweepTime = -10.0;
     private final Set<Integer> seenZedEyes = new HashSet<Integer>();
+    private final Set<Integer> sweptTrees = new HashSet<Integer>();
+    private final Set<Integer> sweptBushes = new HashSet<Integer>();
 
     /** Supports directly loading/using ground ("pickpile") ammo onto equipped pistols ("load_pistol") and primary firearms ("Use"). */
     private boolean handleGroundSubMenuTap(List<GameData.Inst> subHits) {
@@ -2016,12 +2462,13 @@ public final class Engine {
         callFunction("checkpile");
         return true;
     }
-    private static boolean isSortableObstacleLayer(GameData.Layer ly, GameData.Layer fg, GameData.Layer bg) {
-        if (ly == fg || ly == bg) return true;
+    private static boolean isSortableObstacleLayer(GameData.Layer ly, GameData.Layer fg, GameData.Layer bg, GameData.Layer bt) {
+        if (ly == fg || ly == bg || ly == bt) return true;
         String n = ly.name;
         return n.equalsIgnoreCase("Trees") || n.equalsIgnoreCase("items_on_ground")
-                || n.equalsIgnoreCase("Buildings_base") || n.equalsIgnoreCase("static_cars")
-                || n.equalsIgnoreCase("vehicles");
+                || n.equalsIgnoreCase("Buildings_base") || n.equalsIgnoreCase("Buildings_base_top")
+                || n.equalsIgnoreCase("static_cars") || n.equalsIgnoreCase("vehicles")
+                || n.equalsIgnoreCase("Obstacle_enviroment");
     }
 
     boolean isZombieEye(int ti) {
@@ -2035,12 +2482,7 @@ public final class Engine {
         for (int k = 0; k < TREE_TYPES.length; k++) if (TREE_TYPES[k] == ti) return k;
         return -1;
     }
-    private boolean isCarOrBuildingType(GameData.Type t) {
-        int ti = t.index;
-        for (int k = 0; k < CAR_WRECK_TYPES.length; k++) if (CAR_WRECK_TYPES[k] == ti) return true;
-        if (data.types.size() > 928 && (t.families.contains(data.types.get(927)) || t.families.contains(data.types.get(928)))) return true;
-        return false;
-    }
+    private boolean isCarOrBuildingType(GameData.Type t) { return t.isCarOrBuilding; }
     /** True if the box [x-hw..x+hw] x [y-hh..y+hh] enters any outdoor building (all 36 FAM_t927 interiors + all 36 FAM_t928 roofs) expanded by margin. */
     boolean overlapsOutdoorBuilding(double x, double y, double hw, double hh, double margin) {
         int[] fams = { 927, 928 };
@@ -2227,34 +2669,27 @@ public final class Engine {
             }
         }
     }
-    /** Depth-sorts utility poles (t432) and all 6 tree types across the visible viewport and clears any overlapping trees near cars/buildings. */
+    /** Depth-sorts utility poles (t432), all 6 tree types, obstacles, and building roofs/doors across the visible viewport so nothing overlaps the player or NPCs incorrectly. */
     private void syncObstacleDepth() {
         if (layout == null || !layout.name.equals("Map")) return;
         GameData.Inst pb = firstLive(184);
         if (pb == null) return;
-        GameData.Layer fg = null, bg = null;
-        for (int k = 0; k < layout.layers.size(); k++) {
-            GameData.Layer l = layout.layers.get(k);
-            if (l.name.equalsIgnoreCase("Buildings")) fg = l;
-            else if (l.name.equalsIgnoreCase("Buildings_bg")) bg = l;
-        }
+        GameData.Layer fg = lyBuildings, bg = lyBuildingsBg, bt = lyBuildingsBaseTop;
         if (fg == null || bg == null) return;
+        collectNearbyNpcs(pb.x, pb.y);
         // Utility poles (t432): sort cleanly against pole base across the full visible viewport
         GameData.Type t432 = data.types.get(432);
-        for (int k = 0; k < t432.live.size(); k++) {
+        for (int k = 0, n = t432.live.size(); k < n; k++) {
             GameData.Inst p = t432.live.get(k);
             if (p.dead || !p.visible || p.w <= 4 || p.h <= 4 || p.layer == null || p.y < -400) continue;
             if (Math.abs(p.x - pb.x) > 520 || Math.abs(p.y - pb.y) > 360) continue;
             double baseY = p.y + (p.frame == 12 ? 2.0 : 0.0);
-            GameData.Layer want = pb.y > baseY ? bg : fg;
-            if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer.name.equalsIgnoreCase("Trees"))) {
+            GameData.Layer want = chooseDepthLayer(pb.y, p.x, baseY, Math.abs(p.w) * 0.5, fg, bg, bt);
+            if (p.layer != want && (p.layer == fg || p.layer == bg || p.layer == bt || p.layer.name.equalsIgnoreCase("Trees"))) {
                 p.layer.insts.remove(p); want.insts.add(p); p.layer = want;
             }
         }
-        // Periodic lightweight sweep for visible trees overlapping cars/buildings (also heals delayed SetPos cars and old savegames)
-        boolean sweepOverlap = (time - lastTreeSweepTime >= 0.5);
-        if (sweepOverlap) lastTreeSweepTime = time;
-        // All 6 tree types: sort cleanly against trunk center across the full visible viewport
+        // All 6 tree types: one-shot overlap check per spawned tree + sort cleanly against trunk center across the full visible viewport
         for (int ti = 0; ti < TREE_TYPES.length; ti++) {
             GameData.Type tt = data.types.get(TREE_TYPES[ti]);
             double off = TREE_TRUNK_OFF[ti];
@@ -2263,13 +2698,13 @@ public final class Engine {
                 if (tr.dead || !tr.visible || tr.layer == null || tr.y < -400) continue;
                 double trunkY = tr.y + off;
                 if (Math.abs(tr.x - pb.x) > 520 || Math.abs(trunkY - pb.y) > 340) continue;
-                if (sweepOverlap && (treeVisualOverlapsCar(tr, tr.x, tr.y, off, true)
+                if (sweptTrees.add(tr.uid) && (treeVisualOverlapsCar(tr, tr.x, tr.y, off, true)
                         || overlapsOutdoorBuilding(tr.x, trunkY, 22.0, 18.0, 14.0))) {
                     if (!relocateTreeToFreeSpot(tr, off)) { destroyTreeWithCollider(tr); continue; }
                     trunkY = tr.y + off;
                 }
-                GameData.Layer want = pb.y > trunkY ? bg : fg;
-                if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer.name.equalsIgnoreCase("Trees"))) {
+                GameData.Layer want = chooseDepthLayer(pb.y, tr.x, trunkY, Math.abs(tr.w) * 0.5, fg, bg, bt);
+                if (tr.layer != want && (tr.layer == fg || tr.layer == bg || tr.layer == bt || tr.layer.name.equalsIgnoreCase("Trees"))) {
                     tr.layer.insts.remove(tr); want.insts.add(tr); tr.layer = want;
                 }
             }
@@ -2282,32 +2717,82 @@ public final class Engine {
             for (int k = 0, n = olist.size(); k < n; k++) {
                 GameData.Inst ob = olist.get(k);
                 if (ob.dead || !ob.visible || ob.layer == null || ob.y < -400) continue;
-                double ah = Math.abs(ob.h);
+                double ah = Math.abs(ob.h), aw = Math.abs(ob.w);
                 if (ah <= 2.0) continue;
                 if (Math.abs(ob.x - pb.x) > 520 || Math.abs(ob.y - pb.y) > 360) continue;
                 double bot = ob.y + (1.0 - ob.hy) * ah;
-                double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x) : (bot - Math.min(12.0, ah * 0.30));
+                double baseY = (tid == 201) ? treeBlockBaseY(ob, pb.x)
+                        : (tid == 560) ? (ob.frame == 1 ? ob.y + 22.0 : ob.y + 4.0)
+                        : (bot - Math.min(18.0, ah * 0.38));
                 GameData.Layer want = (wasInCar && (tid == 805 || tid == 813) && Math.hypot(ob.x - pb.x, ob.y - pb.y) < 36.0)
-                        ? fg : (pb.y > baseY ? bg : fg);
-                if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg)) {
+                        ? fg : chooseDepthLayer(pb.y, ob.x, baseY, aw * 0.5, fg, bg, bt);
+                if (ob.layer != want && isSortableObstacleLayer(ob.layer, fg, bg, bt)) {
                     ob.layer.insts.remove(ob); want.insts.add(ob); ob.layer = want;
                 }
             }
         }
+        // Outdoor building roofs (FAM_t928) & front doors (t340): compare player FEET (pb.y, t184) instead of torso (t172.y) against front-wall IP2
+        // and use 3-tier layer selection (bt/bg/fg) so pressing against south walls or NPCs walking south of buildings/porches never clip under roofs.
+        if (data.types.size() > 928) {
+            boolean indoors = false;
+            List<GameData.Inst> zones = data.types.get(337).live;
+            for (int k = 0, n = zones.size(); k < n; k++) {
+                GameData.Inst z = zones.get(k);
+                if (z.dead || z.y < -400) continue;
+                if (Math.abs(z.x - pb.x) < Math.abs(z.w) + 20.0 && Math.abs(z.y - pb.y) < Math.abs(z.h) + 20.0 && lib.overlaps(pb, z)) {
+                    indoors = true; break;
+                }
+            }
+            if (!indoors) {
+                List<GameData.Inst> roofs = data.types.get(928).live;
+                List<GameData.Inst> doors = data.types.get(340).live;
+                for (int k = 0, n = roofs.size(); k < n; k++) {
+                    GameData.Inst r = roofs.get(k);
+                    if (r.dead || !r.visible || r.layer == null || r.y < -400) continue;
+                    double aw = Math.abs(r.w), ah = Math.abs(r.h);
+                    if (Math.abs(r.x - pb.x) > aw * 0.65 + 48.0 || Math.abs(r.y - pb.y) > ah * 0.65 + 48.0) continue;
+                    double ip2Y;
+                    GameData.Frame fr = r.type.firstAnim != null && !r.type.firstAnim.isEmpty() ? r.type.firstAnim.get(0) : null;
+                    if (fr != null && fr.pts.size() >= 2) {
+                        ip2Y = lib.imagePoint(r, 2.0, false);
+                    } else {
+                        ip2Y = r.y + (1.0 - r.hy) * ah - 10.0;
+                    }
+                    double baseY = ip2Y - 3.5;
+                    GameData.Layer want = chooseDepthLayer(pb.y, r.x, baseY, aw * 0.5, fg, bg, bt);
+                    if (r.layer != want && (r.layer == fg || r.layer == bg || r.layer == bt)) {
+                        r.layer.insts.remove(r); want.insts.add(r); r.layer = want;
+                    }
+                    if (want != fg && r.opacity < 0.99) r.opacity = 1.0;
+                    // Keep doors (t340) belonging to this building matched to the same layer so a closed front door never draws over the player or southern NPCs
+                    double rl = r.x - r.hx * aw - 12.0, rr = rl + aw + 24.0;
+                    double rt = r.y - r.hy * ah - 12.0, rb = rt + ah + 24.0;
+                    for (int di = 0, dn = doors.size(); di < dn; di++) {
+                        GameData.Inst dr = doors.get(di);
+                        if (dr.dead || dr.layer == null || dr.y < -400) continue;
+                        if (dr.x >= rl && dr.x <= rr && dr.y >= rt && dr.y <= rb) {
+                            if (dr.layer != want && (dr.layer == fg || dr.layer == bg || dr.layer == bt)) {
+                                dr.layer.insts.remove(dr); want.insts.add(dr); dr.layer = want;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Berry bushes (t287 — both fruiting & empty): keep on ground layer (items_on_ground) below the player so player always walks OVER them (never underneath) and harvesting works cleanly
-        GameData.Layer groundLy = null;
-        for (int k = 0; k < layout.layers.size(); k++) if (layout.layers.get(k).name.equalsIgnoreCase("items_on_ground")) { groundLy = layout.layers.get(k); break; }
+        GameData.Layer groundLy = lyItemsOnGround;
         List<GameData.Inst> bushes = data.types.get(287).live;
         for (int k = 0, n = bushes.size(); k < n; k++) {
             GameData.Inst b = bushes.get(k);
             if (b.dead || b.y < -400) continue;
             if (Math.abs(b.x - pb.x) > 520 || Math.abs(b.y - pb.y) > 360) continue;
-            if (sweepOverlap) relocateBushClearOfTrees(b);
+            if (sweptBushes.add(b.uid)) relocateBushClearOfTrees(b);
             if (groundLy != null && b.layer != null && b.layer != groundLy) {
                 b.layer.insts.remove(b); groundLy.insts.add(b); b.layer = groundLy;
             }
         }
-        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees & obstacles on both layers
+        // Maintain true 2.5D back-to-front painter's order (ascending ground-base Y) among visible trees & obstacles across all three depth tiers
+        if (bt != null) sortVisibleLayerObstacles(bt, pb.x, pb.y);
         sortVisibleLayerObstacles(bg, pb.x, pb.y);
         sortVisibleLayerObstacles(fg, pb.x, pb.y);
     }
@@ -2359,17 +2844,16 @@ public final class Engine {
     }
     /** Returns the ground-base Y coordinate for depth-sortable world obstacles, or NaN for non-sortable types (e.g. building roofs). */
     private static double sortableObstacleBaseY(GameData.Inst in) {
-        int ti = in.type.index;
+        GameData.Type t = in.type;
+        int ti = t.index;
         if (ti == 432) return in.y + (in.frame == 12 ? 2.0 : 0.0);
-        int tti = treeTypeIndex(ti);
-        if (tti >= 0) return in.y + TREE_TRUNK_OFF[tti];
+        if (t.treeIdx >= 0) return in.y + TREE_TRUNK_OFF[t.treeIdx];
         if (ti == 201) return treeBlockBaseY(in, in.x);
-        for (int k = 0; k < DEPTH_OBSTACLE_TYPES.length; k++) {
-            if (DEPTH_OBSTACLE_TYPES[k] == ti) {
-                double ah = Math.abs(in.h);
-                double bot = in.y + (1.0 - in.hy) * ah;
-                return bot - Math.min(12.0, ah * 0.30);
-            }
+        if (ti == 560) return in.frame == 1 ? in.y + 22.0 : in.y + 4.0;
+        if (t.isDepthObstacle) {
+            double ah = Math.abs(in.h);
+            double bot = in.y + (1.0 - in.hy) * ah;
+            return bot - Math.min(18.0, ah * 0.38);
         }
         return Double.NaN;
     }
@@ -2536,8 +3020,12 @@ public final class Engine {
                 if (kind == K_SCROLLTO) scrollTypes.add(new Object[]{t, t.behaviors.get(b)});
             }
             if (tick) tickTypes.add(t); if (pin) pinTypes.add(t);
-            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_SOLID) { solidTypes.add(t); break; }
-            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); break; }
+            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_SOLID) { solidTypes.add(t); t.isSolid = true; break; }
+            for (int b = 0; b < t.bk.length; b++) if (t.bk[b] == K_DRAG) { dragTypes.add(t); t.hasDrag = true; break; }
+            t.treeIdx = treeTypeIndex(t.index);
+            for (int dki = 0; dki < DEPTH_OBSTACLE_TYPES.length; dki++) if (DEPTH_OBSTACLE_TYPES[dki] == t.index) { t.isDepthObstacle = true; break; }
+            for (int cki = 0; cki < CAR_WRECK_TYPES.length; cki++) if (CAR_WRECK_TYPES[cki] == t.index) { t.isCarOrBuilding = true; break; }
+            if (!t.isCarOrBuilding && data.types.size() > 928 && (t.families.contains(data.types.get(927)) || t.families.contains(data.types.get(928)))) t.isCarOrBuilding = true;
             boolean multi = false; for (List<GameData.Frame> fr : t.anims.values()) if (fr.size() > 1) multi = true;
             if (t.plugin == GameData.P_SPRITE && multi) animTypes.add(t);
             if (t.plugin == GameData.P_PARTICLES) particleTypes.add(t);
@@ -2545,9 +3033,15 @@ public final class Engine {
         for (Sheet s : ev.sheets) sheets.put(s.name, s);
         for (Sheet s : ev.sheets) {
             prepare(s.events, null, true);
-            for (Event e : s.events) if (e.kind == EventModel.EV_VARIABLE) declare(globals, e);
+            List<Event> rtop = new ArrayList<Event>(s.events.size());
+            for (Event e : s.events) {
+                if (e.kind == EventModel.EV_VARIABLE) declare(globals, e);
+                else if (e.kind == EventModel.EV_BLOCK && !e.isTrigger) rtop.add(e);
+            }
+            s.runnableTop = rtop.toArray(new Event[rtop.size()]);
             indexTriggers(s.events, s);
         }
+        syncGroupArrayFromMaps();
         for (GameData.Layout l : data.layouts) for (GameData.Inst i : l.nonWorld) if (!defaults.containsKey(i.type)) defaults.put(i.type, i);   // arrays / dictionaries are created from their layout instance too
         for (GameData.Layout l : data.layouts) for (GameData.Layer y : l.layers) for (GameData.Inst i : y.insts)
             if (!defaults.containsKey(i.type)) defaults.put(i.type, i);       // first placed instance = "default instance"
@@ -2574,7 +3068,20 @@ public final class Engine {
             Event e = evs.get(k);
             if (e.kind != EventModel.EV_BLOCK) continue;
             e.topLevel = top; e.parent = parent;
-            if (e.isGroup && e.groupName != null) groupInitial.put(e.groupName.toLowerCase(), e.groupActive);
+            if (e.isGroup && e.groupName != null) {
+                String gl = e.groupName.toLowerCase();
+                groupInitial.put(gl, e.groupActive);
+                int gid = getOrCreateGroupId(gl);
+                groupInitArr[gid] = e.groupActive;
+                e.groupId = gid;
+            }
+            boolean hasLoc = false;
+            for (int sk = 0, sn = e.subs.size(); sk < sn; sk++) if (e.subs.get(sk).kind == EventModel.EV_VARIABLE) { hasLoc = true; break; }
+            e.hasLocalVars = hasLoc;
+            for (int ck = 0, cn = e.conds.size(); ck < cn; ck++) {
+                Cnd c = e.conds.get(ck);
+                c.isAiVisionDayMode = Lib.isAiVisionDayModeCond(c.sid);
+            }
             e.isElse = !e.conds.isEmpty() && e.conds.get(0).objType == -1 && fn[e.conds.get(0).func].equals("system.cnds.Else");
             e.isTrigger = !e.orBlock && !e.conds.isEmpty() && e.conds.get(0).trigger > 0;
             Event next = k + 1 < evs.size() ? evs.get(k + 1) : null;
@@ -2645,18 +3152,23 @@ public final class Engine {
         for (GameData.Type t : data.types) if (t.global) for (GameData.Inst i : t.live) if (!i.dead) { keep.add(i); keepUids.add(i.uid); }
         for (GameData.Type t : data.types) { t.live.clear(); t.sol = EMPTY_SOL; t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
+        syncGroupArrayFromMaps();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
+        perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         seenZedEyes.clear();
+        sweptTrees.clear();
+        sweptBushes.clear();
         unlocksCurrentDisabled = false;
         unlocksCharsAligned = false;
         menuOverlayClosing = false;
         menuOverlayAlpha = 0.0;
         lib.onLayoutReset();
         layout = src.copy();
+        cacheLayoutLayers();
         for (GameData.Layer y : layout.layers) for (Iterator<GameData.Inst> it = y.insts.iterator(); it.hasNext();) {
             GameData.Inst i = it.next();
             if (keepUids.contains(i.uid)) { it.remove(); continue; }          // a persistent (global) object already exists
@@ -2727,11 +3239,19 @@ public final class Engine {
             for (Object[] f : q) fire((Integer) f[0], (String) f[1], null, (Object[]) f[2]); }
         resumeWaits();
         if (prof != null) { profAdd("T queued+waits", a0); a0 = System.nanoTime(); }
-        for (Sheet s : new ArrayList<Sheet>(active)) for (Event e : s.events) runTop(e);
+        for (int si = 0, sn = active.size(); si < sn; si++) {
+            Event[] rt = active.get(si).runnableTop;
+            if (rt == null) continue;
+            for (int ei = 0, en = rt.length; ei < en; ei++) {
+                runBlock(rt[ei], -1);
+                if (!deathRow.isEmpty()) clearDeathRow();
+            }
+        }
         if (prof != null) { profAdd("T events (all sheets)", a0); a0 = System.nanoTime(); }
         lib.endTick();
         syncIdlePlayerAnims();
         syncPlayerRig();
+        syncClothingHeat();
         syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();
@@ -2741,6 +3261,7 @@ public final class Engine {
         syncNearestInteraction();
         syncInventoryFeel();
         syncPauseMenuFeel();
+        syncPerksMenuFeel();
         updateStick();
         lib.updatePins(); // snap pinned children (minimap tiles t512, Unlocks portraits, car bodies t805/t813, etc.) on the exact same frame they move
         syncVehicleVisuals();
@@ -2835,26 +3356,71 @@ public final class Engine {
 
     // ------------------------------------------------------------------ events
     public boolean isGroupActive(String name) {
-        String k = lower(name); Boolean o = groupState.get(k);
+        String k = lower(name);
+        Integer id = groupIds.get(k);
+        if (id != null) return groupActive[id];
+        Boolean o = groupState.get(k);
         if (o != null) return o;
         Boolean i = groupInitial.get(k); return i != null && i;
     }
     /** mode: 0 = deactivate, 1 = activate, 2 = toggle (same numbering as the original action). */
     public void setGroup(String name, int mode) {
-        boolean cur = isGroupActive(name);
-        groupState.put(lower(name), mode == 2 ? !cur : mode == 1);
+        String k = lower(name);
+        int id = getOrCreateGroupId(k);
+        boolean next = mode == 2 ? !groupActive[id] : mode == 1;
+        groupActive[id] = next;
+        groupState.put(k, next);
     }
-    private boolean groupOn(Event e) { return isGroupActive(e.groupName); }
+    private boolean groupOn(Event e) {
+        int gid = e.groupId;
+        return gid >= 0 ? groupActive[gid] : isGroupActive(e.groupName);
+    }
+
+    private static boolean isPureSysFastCnd(Cnd c, String[] fn) {
+        if (c.objType != -1 || c.looping) return false;
+        if (c.hot == 0) {
+            String nm = fn[c.func];
+            if (nm.equals("system.cnds.CompareVar")) c.hot = 1;
+            else if (nm.equals("system.cnds.Else")) c.hot = 2;
+            else if (nm.equals("system.cnds.IsGroupActive")) c.hot = 3;
+            else if (nm.equals("system.cnds.Every")) c.hot = 7;
+            else if (nm.equals("system.cnds.TriggerOnce")) c.hot = 8;
+            else if (nm.equals("system.cnds.Compare")) c.hot = 9;
+            else c.hot = -1;
+        }
+        return c.hot > 0;
+    }
 
     private void runBlock(Event e, int trigIndex) {
         if (e.kind != EventModel.EV_BLOCK) return;
         if (e.isGroup && !groupOn(e)) return;
         if (e.isTrigger && trigIndex < 0) return;
-        int snapMark = pushSnap(e.solTypes);
+        if (!e.isElse) elseRan = false;
+        int startCond = 0;
+        if (!e.orBlock && !e.hasLocalVars && !e.conds.isEmpty()) {
+            // Fast-path: test leading pure System conditions (IsGroupActive, CompareVar, Every, TriggerOnce, Else, Compare)
+            // BEFORE pushing/popping SOL snapshots so rejected blocks cost zero snapshot work!
+            int cn = e.conds.size();
+            while (startCond < cn) {
+                Cnd c = e.conds.get(startCond);
+                if (!isPureSysFastCnd(c, fn)) break;
+                long pt = prof == null ? 0 : System.nanoTime();
+                boolean cr = runCnd(e, c, startCond == trigIndex);
+                if (prof != null) profAdd("C " + fn[c.func], pt);
+                if (!cr) return;
+                startCond++;
+            }
+        }
+        boolean needSnap = e.solTypes.length > 0 && (e.orBlock || startCond < e.conds.size() || !e.acts.isEmpty() || !e.subs.isEmpty());
+        int snapMark = needSnap ? pushSnap(e.solTypes) : -1;
         boolean pushed = false;
         try {
-            for (Event s : e.subs) if (s.kind == EventModel.EV_VARIABLE) { if (!pushed) { scopes.push(new HashMap<String, Object>()); pushed = true; } declare(scopes.peek(), s); }
-            if (!e.isElse) elseRan = false;
+            if (e.hasLocalVars) {
+                for (int k = 0, n = e.subs.size(); k < n; k++) {
+                    Event s = e.subs.get(k);
+                    if (s.kind == EventModel.EV_VARIABLE) { if (!pushed) { scopes.push(new HashMap<String, Object>()); pushed = true; } declare(scopes.peek(), s); }
+                }
+            }
             boolean ok;
             if (e.orBlock) {
                 // OR block (same as the original runtime): the first condition on an object type picks from the inherited selection and keeps the rest
@@ -2909,9 +3475,9 @@ public final class Engine {
                 }
             } else {
                 ok = true;
-                for (int i = 0; i < e.conds.size(); i++) {
+                for (int i = startCond, cn = e.conds.size(); i < cn; i++) {
                     Cnd c = e.conds.get(i);
-                    if (c.looping) { runLoop(e, i, trigIndex, snapMark); ok = false; break; }
+                    if (c.looping) { runLoop(e, i, trigIndex, snapMark >= 0 ? snapMark : snapTop); ok = false; break; }
                     long pt = prof == null ? 0 : System.nanoTime();
                     boolean cr = runCnd(e, c, i == trigIndex);
                     if (prof != null) profAdd("C " + fn[c.func], pt);
@@ -2920,7 +3486,7 @@ public final class Engine {
             }
             if (ok) { if (e.hasElse) elseRan = true; runActions(e, 0); }
         } finally {
-            popSnap(snapMark);
+            if (needSnap) popSnap(snapMark);
             if (pushed) scopes.pop();
         }
     }
@@ -2974,7 +3540,40 @@ public final class Engine {
         if (removedF[c.func]) return false;
         if (c.objType == -1) {                                              // system condition
             ownerType = -1;
-            if (c.hot == 0) c.hot = (byte) (name.equals("system.cnds.CompareVar") ? 1 : name.equals("system.cnds.Else") ? 2 : name.equals("system.cnds.IsGroupActive") ? 3 : -1);
+            if (c.hot == 0) {
+                if (name.equals("system.cnds.CompareVar")) c.hot = 1;
+                else if (name.equals("system.cnds.Else")) c.hot = 2;
+                else if (name.equals("system.cnds.IsGroupActive")) c.hot = 3;
+                else if (name.equals("system.cnds.Every")) c.hot = 7;
+                else if (name.equals("system.cnds.TriggerOnce")) c.hot = 8;
+                else if (name.equals("system.cnds.Compare")) c.hot = 9;
+                else c.hot = -1;
+            }
+            if (c.hot == 2) return !elseRan != c.inverted;
+            if (c.hot == 8) {
+                boolean first = c.lastTriggerTick < tickCount - 1;
+                c.lastTriggerTick = tickCount;
+                return first != c.inverted;
+            }
+            if (c.hot == 3) {
+                if (c.groupId == -2) {
+                    if (!c.params.isEmpty() && c.params.get(0).expr != null && c.params.get(0).expr.type == EventModel.X_STRING) {
+                        c.groupId = getOrCreateGroupId(lower(String.valueOf(c.params.get(0).expr.value)));
+                    } else {
+                        c.groupId = -1;
+                    }
+                }
+                if (c.groupId >= 0) return groupActive[c.groupId] != c.inverted;
+                Object[] a = evalParams(c.params, -1);
+                return isGroupActive(Values.str(a[0])) != c.inverted;
+            }
+            if (c.hot == 7) {
+                double interval = Values.num(evalParam(c.params.get(0)));
+                if (Double.isNaN(c.nextEveryTime)) c.nextEveryTime = time + interval;
+                boolean fired = false;
+                if (time >= c.nextEveryTime) { c.nextEveryTime = time + interval; fired = true; }
+                return fired != c.inverted;
+            }
             if (name.equals("system.cnds.PickRandom")) {                      // picks one random instance of the object (like the original)
                 Object[] pa = evalParams(c.params, -1); GameData.Type pt = data.types.get((int) Values.num(pa[0]));
                 List<GameData.Inst> cand = new ArrayList<GameData.Inst>(); for (GameData.Inst i : (pt.solAll ? pt.live : pt.sol)) if (!i.dead) cand.add(i);
@@ -2983,11 +3582,15 @@ public final class Engine {
                 pt.solAll = false; pt.sol = new ArrayList<GameData.Inst>(Collections.singletonList(pick)); syncContainer(pt);
                 return !c.inverted;
             }
-            if (c.hot == 2) return !elseRan != c.inverted;                  // the most frequent conditions skip the big string switch of Lib
             Object[] a = evalParams(c.params, -1);
             boolean r;
-            if (c.hot == 1) r = Values.cmp(lookupVar(Values.str(a[0])), (int) Values.num(a[1]), a[2]);
-            else if (c.hot == 3) r = isGroupActive(Values.str(a[0]));
+            if (c.hot == 1) {
+                String varName = Values.str(a[0]);
+                Object curVal = lookupVar(varName);
+                if (c.isAiVisionDayMode && Values.num(curVal) == 0.0 && !isDarkEnoughForStealth()) curVal = 1.0;
+                r = Values.cmp(curVal, (int) Values.num(a[1]), a[2]);
+            }
+            else if (c.hot == 9) r = Values.cmp(a[0], (int) Values.num(a[1]), a[2]);
             else r = lib.cnd(name, null, a, c, asTrigger);
             return r != c.inverted;
         }
@@ -3033,6 +3636,11 @@ public final class Engine {
             if (t.container != null) syncContainer(t);
             return false;
         }
+        if (name.equals("Timer.cnds.OnTimer") && !c.inverted && !lib.hasActiveTimers()) {
+            t.solAll = false; t.sol = EMPTY_SOL;
+            if (t.container != null) syncContainer(t);
+            return false;
+        }
         List<GameData.Inst> kept = null;
         if (c.pure == 0) { boolean v = false; for (Param p : c.params) if (varies(p, c.objType) || impureParam(p)) v = true; c.pure = (byte) (v ? 2 : 1); }
         Object[] hoisted = null;
@@ -3056,7 +3664,21 @@ public final class Engine {
     /** @return true if the action asked to suspend the event (Wait). */
     /** Object condition; the most frequent ones are dispatched without the big string switch of Lib. */
     private boolean objCnd(String name, Cnd c, GameData.Inst in, Object[] a, boolean trig) {
-        if (c.hot == 0) c.hot = (byte) (name.equals("Arr.cnds.CompareXY") ? 4 : name.equals("Function.cnds.OnFunction") ? 5 : name.endsWith(".cnds.CompareInstanceVar") ? 6 : -1);
+        if (c.hot == 0) {
+            if (name.equals("Arr.cnds.CompareXY")) c.hot = 4;
+            else if (name.equals("Function.cnds.OnFunction")) c.hot = 5;
+            else if (name.endsWith(".cnds.CompareInstanceVar")) c.hot = 6;
+            else if (name.endsWith(".cnds.IsBoolInstanceVarSet")) c.hot = 7;
+            else if (name.equals("Sprite.cnds.AngleWithin")) c.hot = 8;
+            else if (name.equals("Timer.cnds.OnTimer")) {
+                c.hot = 9;
+                if (!c.params.isEmpty() && c.params.get(0).expr != null && c.params.get(0).expr.type == EventModel.X_STRING) {
+                    c.timerKey = c.behavior + "|" + String.valueOf(c.params.get(0).expr.value).toLowerCase();
+                }
+            }
+            else c.hot = -1;
+        }
+        if (c.hot == 9) return lib.timerFiredKey(in, c.timerKey != null ? c.timerKey : (c.behavior + "|" + Values.str(a[0]).toLowerCase()));
         if (c.hot > 0) return lib.cndHot(c.hot, in, a, trig);
         return lib.cnd(name, in, a, c, trig);
     }
@@ -3071,6 +3693,9 @@ public final class Engine {
             return lib.act(name, null, p, a, e);
         }
         GameData.Type t = data.types.get(a.objType);
+        if (t.plugin != GameData.P_SPRITEFONT && (name.equals("Sprite.acts.SetEffectParam") || name.equals("Sprite.acts.SetEffectEnabled"))) {
+            return false;
+        }
         List<GameData.Inst> pool = t.solAll ? t.live : t.sol;
         if (a.varies == 0) { boolean v = false; for (Param p : a.params) if (varies(p, a.objType)) v = true; a.varies = (byte) (v ? 2 : 1); }
         boolean varies = a.varies == 2;
@@ -3294,7 +3919,7 @@ public final class Engine {
         GameData.Layer ly = null;
         for (GameData.Layer l : layout.layers) if (l.name.equalsIgnoreCase(layerName)) ly = l;
         if (ly == null) { int idx = (int) Values.num(layerName); ly = layout.layers.get(Math.max(0, Math.min(layout.layers.size() - 1, idx))); }
-        i.layer = ly; ly.insts.add(i); addLive(i); if (solidTypes.contains(t)) lib.markSolidGridDirty();
+        i.layer = ly; ly.insts.add(i); addLive(i); if (t.isSolid) lib.markSolidGridDirty();
         uidMap.put(i.uid, i);
         lib.initCreated(i);
         return i;
@@ -3310,7 +3935,7 @@ public final class Engine {
         i.dead = true;
         deathRow.add(i);
         deathRowSet.add(i);
-        if (solidTypes.contains(i.type)) lib.markSolidGridDirty();
+        if (i.type.isSolid) lib.markSolidGridDirty();
         if (i.partners != null) {
             for (GameData.Inst p : new ArrayList<GameData.Inst>(i.partners)) {
                 if (!p.dead && !destroyingSet.contains(p)) destroy(p);

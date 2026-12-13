@@ -30,6 +30,11 @@ public final class EventModel {
         public int func; public String behavior; public int trigger; public boolean looping, inverted, isStatic; public long sid;
         public byte pure;                                     // engine cache: 0 unknown, 1 = parameters do not depend on the instance, 2 = they do
         public byte hot;                                      // 0 unknown, -1 none, >0 = handled inline by the engine
+        public int groupId = -2;                              // engine cache for constant IsGroupActive (-2 unknown, -1 dynamic)
+        public boolean isAiVisionDayMode;                     // engine cache for Day_mode stealth override
+        public double nextEveryTime = Double.NaN;             // engine cache for system.cnds.Every
+        public int lastTriggerTick = -10;                     // engine cache for system.cnds.TriggerOnce
+        public String timerKey;                               // engine cache for constant Timer.cnds.OnTimer tag
         public List<Param> params = new ArrayList<Param>();
     }
     public static final class Act {
@@ -39,14 +44,15 @@ public final class EventModel {
     }
     public static final class Event {
         public int kind; public boolean orBlock; public boolean isGroup; public boolean groupActive; public String groupName;
+        public int groupId = -1;                              // engine: integer group index for O(1) active check
         public long sid; public List<Cnd> conds = new ArrayList<Cnd>(); public List<Act> acts = new ArrayList<Act>();
         public List<Event> subs = new ArrayList<Event>();
         public Event parent;                                  // engine: enclosing event (null at top level)
         public Object raw;                                    // variables / includes keep their raw array
         public int[] solTypes = new int[0];                   // engine: object types whose selection this block may change
-        public boolean isElse, hasElse, isTrigger, topLevel;  // engine: flags computed at load
+        public boolean isElse, hasElse, isTrigger, topLevel, hasLocalVars;  // engine: flags computed at load
     }
-    public static final class Sheet { public String name; public List<Event> events = new ArrayList<Event>(); }
+    public static final class Sheet { public String name; public List<Event> events = new ArrayList<Event>(); public Event[] runnableTop; }
 
     public final List<Sheet> sheets = new ArrayList<Sheet>();
     public final List<String> refs;                           // function reference table: index -> "cr.plugins_.Sprite.prototype.acts.SetX"

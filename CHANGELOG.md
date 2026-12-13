@@ -5,6 +5,21 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
+## [1.2.10] - 2026-12-11
+
+### Performance
+- **Dynamic Runtime Sprite & Text Atlases (`LibGdxGfx.java`, `LayoutRenderer.java`):** Packed sprites `<= 384x384` (including `SpriteFont2`, `NinePatch`, `Particles`, and `#hue` sheets) into shared `1024x1024` `Nearest` `ShelfAtlas` pages (`Texture.draw` / `glTexSubImage2D`, `2px` padding, 1px border extrusion, up to 6 pages, zero retained CPU page `Pixmap`s) and rasterized text into a shared `1024x1024` `Linear` text atlas (up to 2 pages), pausing `SpriteBatch` on first-load uploads to collapse draw-call flushes (`Batches`) and cut GPU overhead; converted non-`RGBA8888` (`RGB888`) `Pixmap`s via `Pixmap.Blending.None` before atlas upload so indexed PNGs without a `tRNS` chunk (`gui_*_bar`, `fade_sprite` `t333`, `SV-98` icon) render cleanly on OpenGL ES instead of turning transparent; cached `in.afr` in `LayoutRenderer.drawInst()` to skip per-sprite animation map lookups.
+- **Event-Sheet VM, Spatial Solid Grid & Frame Pacing (`Engine.java`, `Lib.java`, `EventModel.java`, `GameData.java`):** Removed unconditional per-tick `markSolidGridDirty()` in `Lib.updateBehaviors()` (now triggered only when a solid is created/destroyed/moved/toggled); replaced the periodic `0.5s` visible tree/bush overlap sweep in `syncObstacleDepth()` with one-shot `sweptTrees`/`sweptBushes` sets cleared on layout/state load to stop periodic half-second frame-time spikes; indexed group states via `boolean[] groupActive`, pre-filtered `Sheet.runnableTop`, lazily pushed SOL snapshots after leading pure System conditions pass, added `OnTimer` fast-out and sqrt-free AABB broadphase in `Lib.overlaps()`, O(1) `Type` flags, and cached layout layer refs.
+
+### Fixed
+- **Main Menu Logo, Unlocks Clearance & Fullscreen Covers (`Engine.java`):** Pinned `t404` `MINI DAYZ` logo inside the top sky header (`~41dp`) while centering active `t623` menu buttons (with paired `t408` labels and `t745`/`t851` unlock badges) inside `[82 .. viewH - 48]` above the copyright footer; pushed Unlock Characters portrait frames (`t734`) below Close `X` (`t656`) and anchored description text (`t677`, `10dp` below frame bottoms) and the `Select`/`Current` button (`t623`) cleanly below it; resized fullscreen `t333` black/fade covers across `Deadscreen`, `fade`, `menu_elements`, and `update_elements` in `syncNightOverlayBounds()`.
+- **Perks & Stats Overlay Feel (`Engine.java`):** Added `syncPerksMenuFeel()` for the in-game Perks & Stats panel (`perkmenu_on` / `Perkmenu_tab`), matching Backpack/Map/Pause overlays with a darkened `t333` backdrop (`0.45` alpha behind `t625`/`t654` on `GUI_elements`), `0.18s` cubic ease-out rise/fade (preserving unlearned `t544` perk icon opacity), subtle tab-switch transition, and `pad_page` audio cues.
+- **3-Tier NPC/Obstacle Depth & Crafted Fence Collision (`Engine.java`, `Lib.java`):** Sorted utility poles (`t432`), trees, cars/obstacles (`bot - Math.min(18.0, ah * 0.38)`), `t560` barricades/fences (adding `Obstacle_enviroment` and `Buildings_base_top` to `isSortableObstacleLayer()`), and outdoor `FAM_t928` roofs/`t340` doors across three tiers (`Buildings_base_top` L20 < `Survivors`/`Zeds` L22/L29 < `Buildings_bg` L31 < `player` L32 < `Buildings` L41) against player feet (`t184`) and nearby NPCs (`collectNearbyNpcs()`/`hasNpcBehind()`); expanded `t336` frame 25 `worldPoly()` to full `t560` horizontal/vertical bounds.
+- **Clothing Heat vs Condition Sync (`Engine.java`):** Added `syncClothingHeat()` to recompute `FAM_t909` heat (`v8 = (v9 / 100) * v6`) and sync player torso/pants/hat heat stats (`t172.vars[27/28/29]`) whenever item condition changes.
+- **Dawn/Dusk AI Vision Hot-Path Consistency (`Engine.java`, `Lib.java`):** Applied the `isAiVisionDayMode` (`t231` `< 50%` opacity) stealth override inside `Engine.runCnd()`'s `CompareVar` (`c.hot == 1`) fast path as well as `Lib.cnd()`.
+
+---
+
 ## [1.2.9] - 2026-12-11
 
 ### Toolchain & Packaging
