@@ -5,6 +5,17 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
+## [1.2.11] - 2026-12-13
+
+### Added
+- **Construct 2 WebGL / OpenGL ES Shaders (`GameData.java`, `Engine.java`, `Lib.java`, `Gfx.java`, `LayoutRenderer.java`, `LibGdxGfx.java`):**
+  - Parsed type effects (`t[12]`), family effect propagation (`FAM_t927` `Tint`, `FAM_t913/916/923/924` `AdjustHSL`/`Color`, `FAM_t940/943` `Outline`), per-instance effect params (`wm[12]`), and layout effects (`lm[8]`: `Grayscale`, `Hit_effect`) with deep-cloning in `Inst.copy()`/`Layout.copy()`.
+  - Wired `SetEffectParam`, `SetEffectEnabled`, `SetLayoutEffectParam`, and `SetLayoutEffectEnabled` (scaling percent-based parameters `/ 100.0` for `Grayscale`, `AdjustHSL`, `SetColor`, and `Tint` while keeping raw RGB `0..255` and pixel width on `Outline`).
+  - Added GLES 2.0 `effectShader` (`AdjustHSL`, `SetColor`, and 8-tap `Outline` clamped to `u_uvRect` so atlas neighbors never bleed) and `grayShader` full-frame `postFbo` post-processing for low-blood `Grayscale` + `Hit_effect` (skipped when `intensity <= 0.005` for zero FBO overhead when healthy, while keeping `night` `layerFbo` compositing intact).
+  - Routed `FAM_t927` `Tint` (`0.5, 0.5, 0.5`) through `SpriteBatch.setColor` (zero shader switch) and `Overlay` on normal-blend glows (`t401`/`t541`) through additive glow without affecting `BLEND_DEST_OUT` night cutouts (`t252`/`t254`/`t657`/`t822`).
+
+---
+
 ## [1.2.10] - 2026-12-11
 
 ### Performance

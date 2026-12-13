@@ -37,4 +37,18 @@ public interface Gfx {
     double measure(String s);
     /** Draws a string with its baseline at y. */
     void drawText(String s, double x, double baselineY, double alpha);
+
+    // ---- WebGL / OpenGL ES shader effects ----
+    /** Multiplies subsequent sprite/text RGB by (r,g,b) using the default SpriteBatch shader (zero shader switch). */
+    default void setTint(double r, double g, double b) {}
+    /** Activates the unified per-instance GLES shader (AdjustHSL, SetColor, Outline). */
+    default void setShaderEffect(double hue, double sat, double lum,
+                                 boolean setColor, double scR, double scG, double scB,
+                                 double outR, double outG, double outB, double outW, boolean justOut) {}
+    /** Resets tint to (1,1,1) and restores default SpriteBatch shader. */
+    default void clearEffect() {}
+    /** Begins full-frame post-process FBO capture (used only when layout Grayscale/Hit_effect > 0). */
+    default boolean beginPostProcess() { return false; }
+    /** Composites the post-process FBO onto the default framebuffer with Grayscale intensity (0..1). */
+    default void endPostProcess(double grayscaleIntensity) {}
 }

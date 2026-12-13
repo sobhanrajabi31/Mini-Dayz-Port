@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.10";
+    public static final String PORT_VERSION = "1.2.11";
     public static final int BTN_SHOW_FPS = 9901;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -3693,9 +3693,6 @@ public final class Engine {
             return lib.act(name, null, p, a, e);
         }
         GameData.Type t = data.types.get(a.objType);
-        if (t.plugin != GameData.P_SPRITEFONT && (name.equals("Sprite.acts.SetEffectParam") || name.equals("Sprite.acts.SetEffectEnabled"))) {
-            return false;
-        }
         List<GameData.Inst> pool = t.solAll ? t.live : t.sol;
         if (a.varies == 0) { boolean v = false; for (Param p : a.params) if (varies(p, a.objType)) v = true; a.varies = (byte) (v ? 2 : 1); }
         boolean varies = a.varies == 2;
@@ -3861,6 +3858,7 @@ public final class Engine {
         }
         GameData.Inst main = allocInst(t, layerName, x, y);
         if (main == null) return null;
+        main.ensureEffects();
         List<GameData.Inst> group = null;
         if (t.container != null) {
             group = new ArrayList<GameData.Inst>(t.container.size());

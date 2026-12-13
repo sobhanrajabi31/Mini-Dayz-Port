@@ -538,10 +538,31 @@ public final class Lib {
             case "Sprite.acts.StopAnim": if (in != null) in.animStopped = true; return false;
             case "Sprite.acts.SetAnimSpeed": if (in != null) in.animSpeed = n(a[0]); return false;
             case "Sprite.acts.SetCollisions": if (in != null) { boolean nv = i(a[0]) != 0; if (in.collisionsEnabled != nv) { in.collisionsEnabled = nv; if (in.type.isSolid) markSolidGridDirty(); } } return false;
-            case "Sprite.acts.SetEffectEnabled": defer(fn); return false;
             case "system.acts.SetLayerParallax": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) { l.parallaxX = n(a[1]) / 100.0; l.parallaxY = n(a[2]) / 100.0; } return false;
             case "system.acts.SetLayerForceOwnTexture": for (GameData.Layer l : e.layout.layers) if (l.name.equalsIgnoreCase(s(a[0]))) l.forceOwnTexture = i(a[1]) != 0; return false;
-            case "system.acts.SetLayoutEffectParam": case "system.acts.SetMinimumFramerate": defer(fn); return false;
+            case "system.acts.SetLayoutEffectParam": {
+                if (e.layout != null && a.length >= 3) {
+                    int idx = e.layout.effectIndex(s(a[0]));
+                    int pIdx = i(a[1]);
+                    if (idx >= 0 && e.layout.effectParams != null && idx < e.layout.effectParams.length
+                            && e.layout.effectParams[idx] != null && pIdx >= 0 && pIdx < e.layout.effectParams[idx].length) {
+                        double val = n(a[2]);
+                        if (GameData.effectParamIsPercent(e.layout.effectKinds[idx], pIdx)) val /= 100.0;
+                        e.layout.effectParams[idx][pIdx] = val;
+                    }
+                }
+                return false;
+            }
+            case "system.acts.SetLayoutEffectEnabled": {
+                if (e.layout != null && a.length >= 2) {
+                    int idx = e.layout.effectIndex(s(a[1]));
+                    if (idx >= 0 && e.layout.effectEnabled != null && idx < e.layout.effectEnabled.length) {
+                        e.layout.effectEnabled[idx] = (i(a[0]) != 0);
+                    }
+                }
+                return false;
+            }
+            case "system.acts.SetMinimumFramerate": defer(fn); return false;
             case "Flash.acts.Flash": { double[] st = flashState(in, act.behavior); if (st != null) { st[0] = n(a[0]); st[1] = n(a[1]); st[2] = 1; st[3] = st[1]; st[4] = n(a[2]); in.visible = false; } return false; }
             case "Flash.acts.StopFlashing": { double[] st = flashState(in, act.behavior); if (st != null) { st[4] = 0; in.visible = true; } return false; }
             case "Browser.acts.Close": e.requestExit(); return false;
@@ -819,12 +840,30 @@ public final class Lib {
             case "SetEffectParam": {
                 if (in.type.plugin == GameData.P_SPRITEFONT && a.length >= 3 && "AdjustHSL".equalsIgnoreCase(s(a[0])) && i(a[1]) == 0) {
                     in.sfHueShift = n(a[2]);
-                    return false;
                 }
-                defer(fn); return false;
+                in.ensureEffects();
+                if (a.length >= 3 && in.effParams != null) {
+                    int ei = in.type.effectIndex(s(a[0]));
+                    int pi = i(a[1]);
+                    if (ei >= 0 && ei < in.effParams.length && in.effParams[ei] != null && pi >= 0 && pi < in.effParams[ei].length) {
+                        double val = n(a[2]);
+                        if (GameData.effectParamIsPercent(in.type.effectKinds[ei], pi)) val /= 100.0;
+                        in.effParams[ei][pi] = val;
+                    }
+                }
+                return false;
             }
             case "SetEffect": in.blendMode = i(a[0]); return false;
-            case "SetEffectEnabled": defer(fn); return false;
+            case "SetEffectEnabled": {
+                in.ensureEffects();
+                if (a.length >= 2 && in.effEnabled != null) {
+                    int ei = in.type.effectIndex(s(a[1]));
+                    if (ei >= 0 && ei < in.effEnabled.length) {
+                        in.effEnabled[ei] = (i(a[0]) != 0);
+                    }
+                }
+                return false;
+            }
             case "SetTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), (i(a[2]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[3]))); return false; }
             case "EraseTile": { Tilemap.grow(in); Tilemap.set(in, n(a[0]), n(a[1]), -1); return false; }
             case "SetTileRange": { Tilemap.grow(in); if (in.tiles != null) Tilemap.range(in, n(a[0]), n(a[1]), n(a[2]), n(a[3]), (i(a[4]) & Tilemap.ID_MASK) | Tilemap.flags(i(a[5])), false); return false; }

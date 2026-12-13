@@ -11,6 +11,36 @@ public final class GameData {
     /** Plugin indices as ordered in cr.getObjectRefTable() of the exported runtime. */
     public static final int P_NINEPATCH = 0, P_AUDIO = 3, P_TILEDBG = 12, P_SPRITEFONT = 13, P_TILEMAP = 14,
             P_TEXTBOX = 16, P_TEXT = 17, P_PARTICLES = 18, P_SPRITE = 19;
+    public static final int EFF_NONE = 0, EFF_GRAYSCALE = 1, EFF_HSL = 2, EFF_OUTLINE = 3,
+            EFF_SETCOLOR = 4, EFF_TINT = 5, EFF_OVERLAY = 6;
+
+    public static int shaderKind(String id) {
+        if (id == null) return EFF_NONE;
+        switch (id.toLowerCase()) {
+            case "grayscale": return EFF_GRAYSCALE;
+            case "hsladjust": return EFF_HSL;
+            case "outline": return EFF_OUTLINE;
+            case "setcolor": return EFF_SETCOLOR;
+            case "tint": return EFF_TINT;
+            case "overlay": return EFF_OVERLAY;
+            default: return EFF_NONE;
+        }
+    }
+
+    public static boolean effectParamIsPercent(int kind, int idx) {
+        return kind == EFF_GRAYSCALE || kind == EFF_HSL || kind == EFF_SETCOLOR || kind == EFF_TINT;
+    }
+
+    public static double[] defaultEffectParams(int kind) {
+        switch (kind) {
+            case EFF_GRAYSCALE: return new double[]{ 0.0 };
+            case EFF_HSL:       return new double[]{ 0.0, 1.0, 1.0 };
+            case EFF_OUTLINE:   return new double[]{ 0.0, 0.0, 0.0, 0.0, 0.0 };
+            case EFF_SETCOLOR:  return new double[]{ 1.0, 1.0, 1.0 };
+            case EFF_TINT:      return new double[]{ 1.0, 1.0, 1.0 };
+            default:            return new double[0];
+        }
+    }
 
     public static final class Frame {
         public String file; public int ox, oy, w, h; public double hx, hy, dur = 1;
@@ -38,6 +68,16 @@ public final class GameData {
         public Map<String, double[]> animProps = new LinkedHashMap<String, double[]>();   // {speed, loop, repeatTo, pingpong}
         public List<Frame> firstAnim;
         public String firstAnimName;
+        public String[] effectNames;
+        public int[] effectKinds;
+
+        public int effectIndex(String name) {
+            if (name == null || effectNames == null) return -1;
+            for (int i = 0; i < effectNames.length; i++) {
+                if (name.equalsIgnoreCase(effectNames[i])) return i;
+            }
+            return -1;
+        }
     }
     /** Construct 2 Particles plugin runtime state (compact primitive arrays, zero per-particle GC allocation). */
     public static final class ParticleSystem {
@@ -176,8 +216,23 @@ public final class GameData {
         public java.util.Map<String, double[]> beh = new java.util.HashMap<String, double[]>();   // behaviour state by behaviour name
         public Inst copy() {
             try { Inst c = (Inst) super.clone(); c.vars = vars.clone(); c.partners = null; c.textCache = null; c.partSys = null; if (tiles != null) c.tiles = tiles.clone(); if (partInitProps != null) c.partInitProps = partInitProps.clone(); c.beh = new java.util.HashMap<String, double[]>();   // tiles are per instance
+                  if (effEnabled != null) c.effEnabled = effEnabled.clone();
+                  if (effParams != null) { c.effParams = new double[effParams.length][]; for (int k = 0; k < effParams.length; k++) if (effParams[k] != null) c.effParams[k] = effParams[k].clone(); }
                   for (java.util.Map.Entry<String, double[]> e : beh.entrySet()) c.beh.put(e.getKey(), e.getValue().clone()); return c;
             } catch (CloneNotSupportedException e) { throw new RuntimeException(e); }
+        }
+        // Effects
+        public boolean[] effEnabled;
+        public double[][] effParams;
+        public void ensureEffects() {
+            if (type == null || type.effectKinds == null || type.effectKinds.length == 0 || effEnabled != null) return;
+            int n = type.effectKinds.length;
+            effEnabled = new boolean[n];
+            effParams = new double[n][];
+            for (int k = 0; k < n; k++) {
+                effEnabled[k] = true;
+                effParams[k] = defaultEffectParams(type.effectKinds[k]);
+            }
         }
         // Text
         public String text, font, color; public int halign, valign, lineOffset;
@@ -196,8 +251,17 @@ public final class GameData {
     }
     public static final class Layout {
         public String name, sheet; public int w, h; public List<Layer> layers = new ArrayList<Layer>(); public List<Inst> nonWorld = new ArrayList<Inst>();
+        public String[] effectNames; public int[] effectKinds; public boolean[] effectEnabled; public double[][] effectParams;
+        public int effectIndex(String n) {
+            if (n == null || effectNames == null) return -1;
+            for (int i = 0; i < effectNames.length; i++) if (n.equalsIgnoreCase(effectNames[i])) return i;
+            return -1;
+        }
         public Layout copy() {
             Layout l = new Layout(); l.name = name; l.sheet = sheet; l.w = w; l.h = h;
+            l.effectNames = effectNames; l.effectKinds = effectKinds;
+            if (effectEnabled != null) l.effectEnabled = effectEnabled.clone();
+            if (effectParams != null) { l.effectParams = new double[effectParams.length][]; for (int k = 0; k < effectParams.length; k++) if (effectParams[k] != null) l.effectParams[k] = effectParams[k].clone(); }
             for (Layer y : layers) { Layer n = new Layer(); n.name = y.name; n.visible = y.visible; n.forceOwnTexture = y.forceOwnTexture; n.opacity = y.opacity; n.parallaxX = y.parallaxX; n.parallaxY = y.parallaxY; n.zoomRate = y.zoomRate; n.scale = y.scale;
                 for (Inst i : y.insts) { Inst c = i.copy(); c.layer = n; n.insts.add(c); } l.layers.add(n); }
             for (Inst i : nonWorld) l.nonWorld.add(i.copy());
@@ -253,6 +317,18 @@ public final class GameData {
                 d.audioProps = new double[ap.size()];
                 for (int q = 0; q < ap.size(); q++) d.audioProps[q] = ap.get(q) instanceof Double ? (Double) ap.get(q) : 0.0;
             }
+            if (t.size() > 12 && t.get(12) instanceof List) {
+                List<Object> effs = (List<Object>) t.get(12);
+                if (!effs.isEmpty()) {
+                    ty.effectNames = new String[effs.size()];
+                    ty.effectKinds = new int[effs.size()];
+                    for (int ei = 0; ei < effs.size(); ei++) {
+                        List<Object> ef = (List<Object>) effs.get(ei);
+                        ty.effectKinds[ei] = shaderKind((String) ef.get(0));
+                        ty.effectNames[ei] = (String) ef.get(1);
+                    }
+                }
+            }
             d.types.add(ty);
         }
         // ---- families: members get the family behaviours (first) and variables (first, in family order)
@@ -269,6 +345,26 @@ public final class GameData {
             }
             for (int b = 0; b < mt.behaviors.size(); b++) { all.add(mt.behaviors.get(b)); if (!names.contains(mt.behaviors.get(b))) { names.add(mt.behaviors.get(b)); kinds.add(mt.behaviorKinds.get(b)); } }
             mt.behaviors = names; mt.behaviorKinds = kinds; mt.behAll = all;
+            // Propagate family effects onto member types (avoiding duplicates by name)
+            List<String> eNames = new ArrayList<String>();
+            List<Integer> eKinds = new ArrayList<Integer>();
+            if (mt.effectNames != null) {
+                for (int ei = 0; ei < mt.effectNames.length; ei++) { eNames.add(mt.effectNames[ei]); eKinds.add(mt.effectKinds[ei]); }
+            }
+            for (Type ft : mt.families) {
+                if (ft.effectNames == null) continue;
+                for (int ei = 0; ei < ft.effectNames.length; ei++) {
+                    String en = ft.effectNames[ei];
+                    boolean dup = false;
+                    for (int x = 0; x < eNames.size(); x++) if (eNames.get(x).equalsIgnoreCase(en)) { dup = true; break; }
+                    if (!dup) { eNames.add(en); eKinds.add(ft.effectKinds[ei]); }
+                }
+            }
+            if (!eNames.isEmpty()) {
+                mt.effectNames = eNames.toArray(new String[0]);
+                mt.effectKinds = new int[eKinds.size()];
+                for (int ei = 0; ei < eKinds.size(); ei++) mt.effectKinds[ei] = eKinds.get(ei);
+            }
         }
         // ---- containers
         if (pm.size() > 28 && pm.get(28) instanceof List) for (Object co : (List<Object>) pm.get(28)) {
@@ -279,6 +375,28 @@ public final class GameData {
             List<Object> lm = (List<Object>) lo;
             Layout l = new Layout();
             l.name = (String) lm.get(0); l.w = i(lm.get(1)); l.h = i(lm.get(2)); l.sheet = (String) lm.get(4);
+            if (lm.size() > 8 && lm.get(8) instanceof List) {
+                List<Object> le = (List<Object>) lm.get(8);
+                if (!le.isEmpty()) {
+                    l.effectNames = new String[le.size()];
+                    l.effectKinds = new int[le.size()];
+                    l.effectEnabled = new boolean[le.size()];
+                    l.effectParams = new double[le.size()][];
+                    for (int ei = 0; ei < le.size(); ei++) {
+                        List<Object> ef = (List<Object>) le.get(ei);
+                        int kd = shaderKind((String) ef.get(0));
+                        l.effectKinds[ei] = kd;
+                        l.effectNames[ei] = (String) ef.get(1);
+                        l.effectEnabled[ei] = true;
+                        double[] dp = defaultEffectParams(kd);
+                        if (ef.size() > 2 && ef.get(2) instanceof List) {
+                            List<Object> ep = (List<Object>) ef.get(2);
+                            for (int pi = 0; pi < ep.size() && pi < dp.length; pi++) dp[pi] = n(ep.get(pi));
+                        }
+                        l.effectParams[ei] = dp;
+                    }
+                }
+            }
             for (Object yo : (List<Object>) lm.get(6)) {
                 List<Object> ym = (List<Object>) yo;
                 Layer ly = new Layer();
@@ -296,6 +414,20 @@ public final class GameData {
                     in.x = n(wm.get(0)); in.y = n(wm.get(1)); in.w = n(wm.get(3)); in.h = n(wm.get(4));
                     in.angle = n(wm.get(6)); in.opacity = n(wm.get(7)); in.hx = n(wm.get(8)); in.hy = n(wm.get(9));
                     in.blendMode = wm.size() > 10 ? i(wm.get(10)) : 0;
+                    if (in.type.effectKinds != null && in.type.effectKinds.length > 0) {
+                        in.ensureEffects();
+                        if (wm.size() > 12 && wm.get(12) instanceof List) {
+                            List<Object> epList = (List<Object>) wm.get(12);
+                            for (int ei = 0; ei < epList.size() && ei < in.effParams.length; ei++) {
+                                if (epList.get(ei) instanceof List) {
+                                    List<Object> ep = (List<Object>) epList.get(ei);
+                                    for (int pi = 0; pi < ep.size() && pi < in.effParams[ei].length; pi++) {
+                                        in.effParams[ei][pi] = n(ep.get(pi));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     List<Object> pr = (im.size() > 5 && im.get(5) instanceof List) ? (List<Object>) im.get(5) : null;
                     if (pr != null) switch (in.type.plugin) {
                         case P_SPRITE:   // [invisible, animation, frame, collisions]

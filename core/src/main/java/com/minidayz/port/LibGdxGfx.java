@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
+import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -367,9 +368,206 @@ public final class LibGdxGfx implements Gfx {
             try { layerFbo.end(); } catch (Throwable ignored) { }
         }
         inFbo = false;
+        postFboActive = false;
         curBlendMode = BLEND_NORMAL;
+        tintR = tintG = tintB = 1f;
+        if (shaderActive) { shaderActive = false; batch.setShader(null); }
         Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+    }
+
+    private ShaderProgram grayShader, effectShader;
+    private boolean shadersInit, shaderActive, postFboActive;
+    private float tintR = 1f, tintG = 1f, tintB = 1f;
+    private FrameBuffer postFbo;
+    private int postFboW, postFboH;
+
+    private void ensureShaders() {
+        if (shadersInit) return;
+        shadersInit = true;
+        ShaderProgram.pedantic = false;
+        String vert =
+                "attribute vec4 a_position;\n"
+                + "attribute vec4 a_color;\n"
+                + "attribute vec2 a_texCoord0;\n"
+                + "uniform mat4 u_projTrans;\n"
+                + "varying vec4 v_color;\n"
+                + "varying vec2 v_texCoords;\n"
+                + "void main() {\n"
+                + "  v_color = a_color;\n"
+                + "  v_texCoords = a_texCoord0;\n"
+                + "  gl_Position = u_projTrans * a_position;\n"
+                + "}\n";
+        String grayFrag =
+                "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+                + "varying vec4 v_color;\n"
+                + "varying vec2 v_texCoords;\n"
+                + "uniform sampler2D u_texture;\n"
+                + "uniform float u_intensity;\n"
+                + "void main() {\n"
+                + "  vec4 front = texture2D(u_texture, v_texCoords);\n"
+                + "  float g = dot(front.rgb, vec3(0.299, 0.587, 0.114));\n"
+                + "  gl_FragColor = vec4(mix(front.rgb, vec3(g), u_intensity), front.a) * v_color;\n"
+                + "}\n";
+        grayShader = new ShaderProgram(vert, grayFrag);
+        if (!grayShader.isCompiled()) {
+            Gdx.app.error("MiniDayZ", "grayShader compile error: " + grayShader.getLog());
+            grayShader.dispose();
+            grayShader = null;
+        }
+        String effFrag =
+                "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+                + "varying vec4 v_color;\n"
+                + "varying vec2 v_texCoords;\n"
+                + "uniform sampler2D u_texture;\n"
+                + "uniform vec3 u_hsl;\n"
+                + "uniform vec4 u_setColor;\n"
+                + "uniform vec4 u_outlineColor;\n"
+                + "uniform float u_outlineMode;\n"
+                + "uniform vec2 u_texelSize;\n"
+                + "uniform vec4 u_uvRect;\n"
+                + "vec3 rgb2hsl(vec3 c) {\n"
+                + "  float fmin = min(min(c.r, c.g), c.b), fmax = max(max(c.r, c.g), c.b);\n"
+                + "  float d = fmax - fmin, l = (fmax + fmin) * 0.5;\n"
+                + "  if (d <= 0.0001) return vec3(0.0, 0.0, l);\n"
+                + "  float s = l < 0.5 ? d / (fmax + fmin) : d / (2.0 - fmax - fmin);\n"
+                + "  float dR = (((fmax - c.r) / 6.0) + (d * 0.5)) / d;\n"
+                + "  float dG = (((fmax - c.g) / 6.0) + (d * 0.5)) / d;\n"
+                + "  float dB = (((fmax - c.b) / 6.0) + (d * 0.5)) / d;\n"
+                + "  float h = (c.r == fmax) ? (dB - dG) : (c.g == fmax) ? ((1.0 / 3.0) + dR - dB) : ((2.0 / 3.0) + dG - dR);\n"
+                + "  return vec3(fract(h), s, l);\n"
+                + "}\n"
+                + "float hue2rgb(float f1, float f2, float h) {\n"
+                + "  h = fract(h);\n"
+                + "  if (6.0 * h < 1.0) return f1 + (f2 - f1) * 6.0 * h;\n"
+                + "  if (2.0 * h < 1.0) return f2;\n"
+                + "  if (3.0 * h < 2.0) return f1 + (f2 - f1) * ((2.0 / 3.0) - h) * 6.0;\n"
+                + "  return f1;\n"
+                + "}\n"
+                + "vec3 hsl2rgb(vec3 hsl) {\n"
+                + "  if (hsl.y <= 0.0001) return vec3(hsl.z);\n"
+                + "  float f2 = hsl.z < 0.5 ? hsl.z * (1.0 + hsl.y) : (hsl.z + hsl.y) - (hsl.y * hsl.z);\n"
+                + "  float f1 = 2.0 * hsl.z - f2;\n"
+                + "  return vec3(hue2rgb(f1, f2, hsl.x + 1.0 / 3.0), hue2rgb(f1, f2, hsl.x), hue2rgb(f1, f2, hsl.x - 1.0 / 3.0));\n"
+                + "}\n"
+                + "float sampleA(vec2 uv) {\n"
+                + "  if (uv.x < u_uvRect.x || uv.x > u_uvRect.z || uv.y < u_uvRect.y || uv.y > u_uvRect.w) return 0.0;\n"
+                + "  return texture2D(u_texture, uv).a;\n"
+                + "}\n"
+                + "void main() {\n"
+                + "  vec4 front = texture2D(u_texture, v_texCoords);\n"
+                + "  if (u_setColor.a > 0.5) {\n"
+                + "    front.rgb = u_setColor.rgb;\n"
+                + "  } else if (abs(u_hsl.x) > 0.001 || abs(u_hsl.y - 1.0) > 0.001 || abs(u_hsl.z - 1.0) > 0.001) {\n"
+                + "    vec3 hsl = rgb2hsl(front.rgb);\n"
+                + "    hsl.x = fract(hsl.x + u_hsl.x);\n"
+                + "    hsl.y = clamp(hsl.y * u_hsl.y, 0.0, 1.0);\n"
+                + "    hsl.z = clamp(hsl.z + (u_hsl.z - 1.0), 0.0, 1.0);\n"
+                + "    front.rgb = hsl2rgb(hsl);\n"
+                + "  }\n"
+                + "  front.rgb *= v_color.rgb;\n"
+                + "  if (u_outlineColor.a > 0.01) {\n"
+                + "    float dx = u_texelSize.x * u_outlineColor.a, dy = u_texelSize.y * u_outlineColor.a, dg = 0.7071;\n"
+                + "    float m = max(max(max(sampleA(v_texCoords + vec2(-dx*dg, dy*dg)), sampleA(v_texCoords + vec2(dx*dg, -dy*dg))),\n"
+                + "                      max(sampleA(v_texCoords + vec2(-dx*dg, -dy*dg)), sampleA(v_texCoords + vec2(dx*dg, dy*dg)))),\n"
+                + "                  max(max(sampleA(v_texCoords + vec2(-dx, 0.0)), sampleA(v_texCoords + vec2(dx, 0.0))),\n"
+                + "                      max(sampleA(v_texCoords + vec2(0.0, dy)), sampleA(v_texCoords + vec2(0.0, -dy)))));\n"
+                + "    float ina = clamp(m - front.a, 0.0, 1.0);\n"
+                + "    if (u_outlineMode > 0.5) {\n"
+                + "      gl_FragColor = ina > 0.001 ? vec4(u_outlineColor.rgb, ina * v_color.a) : vec4(0.0);\n"
+                + "    } else {\n"
+                + "      float outa = clamp(ina + front.a * (1.0 - ina), 0.0, 1.0);\n"
+                + "      vec3 outrgb = outa > 0.001 ? (u_outlineColor.rgb * ina + front.rgb * front.a * (1.0 - ina)) / outa : vec3(0.0);\n"
+                + "      gl_FragColor = vec4(outrgb, outa * v_color.a);\n"
+                + "    }\n"
+                + "  } else {\n"
+                + "    gl_FragColor = vec4(front.rgb, front.a * v_color.a);\n"
+                + "  }\n"
+                + "}\n";
+        effectShader = new ShaderProgram(vert, effFrag);
+        if (!effectShader.isCompiled()) {
+            Gdx.app.error("MiniDayZ", "effectShader compile error: " + effectShader.getLog());
+            effectShader.dispose();
+            effectShader = null;
+        }
+    }
+
+    @Override public void setTint(double r, double g, double b) {
+        tintR = (float) Math.max(0.0, Math.min(2.0, r));
+        tintG = (float) Math.max(0.0, Math.min(2.0, g));
+        tintB = (float) Math.max(0.0, Math.min(2.0, b));
+    }
+
+    @Override public void setShaderEffect(double hue, double sat, double lum,
+                                          boolean setColor, double scR, double scG, double scB,
+                                          double outR, double outG, double outB, double outW, boolean justOut) {
+        ensureShaders();
+        if (effectShader == null) return;
+        if (!shaderActive) {
+            batch.setShader(effectShader);
+            shaderActive = true;
+        } else {
+            batch.flush();
+        }
+        effectShader.setUniformf("u_hsl", (float) hue, (float) sat, (float) lum);
+        effectShader.setUniformf("u_setColor", (float) scR, (float) scG, (float) scB, setColor ? 1f : 0f);
+        effectShader.setUniformf("u_outlineColor", (float) (outR / 255.0), (float) (outG / 255.0), (float) (outB / 255.0), (float) outW);
+        effectShader.setUniformf("u_outlineMode", justOut ? 1f : 0f);
+    }
+
+    @Override public void clearEffect() {
+        tintR = tintG = tintB = 1f;
+        if (shaderActive) {
+            shaderActive = false;
+            batch.setShader(null);
+        }
+    }
+
+    @Override public boolean beginPostProcess() {
+        ensureShaders();
+        if (grayShader == null) return false;
+        int w = Math.max(1, (int) Math.round(scrW));
+        int h = Math.max(1, (int) Math.round(scrH));
+        if (postFbo == null || postFboW != w || postFboH != h) {
+            if (postFbo != null) { try { postFbo.dispose(); } catch (Throwable ignored) { } postFbo = null; }
+            try {
+                postFbo = new FrameBuffer(Pixmap.Format.RGBA8888, w, h, false);
+                postFbo.getColorBufferTexture().setFilter(Texture.TextureFilter.Nearest, Texture.TextureFilter.Nearest);
+                postFboW = w; postFboH = h;
+            } catch (Throwable t) {
+                Gdx.app.error("MiniDayZ", "postFbo alloc failed", t);
+                postFbo = null; postFboW = postFboH = 0;
+                return false;
+            }
+        }
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
+        postFbo.begin();
+        postFboActive = true;
+        Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        return true;
+    }
+
+    @Override public void endPostProcess(double grayscaleIntensity) {
+        if (!postFboActive || postFbo == null) return;
+        if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
+        postFbo.end();
+        postFboActive = false;
+        camera.setToOrtho(true, (float) scrW, (float) scrH);
+        camera.update();
+        batch.setProjectionMatrix(camera.combined);
+        batch.setBlendFunction(GL20.GL_ONE, GL20.GL_ONE_MINUS_SRC_ALPHA);
+        if (grayShader != null) {
+            batch.setShader(grayShader);
+            grayShader.setUniformf("u_intensity", (float) Math.max(0.0, Math.min(1.0, grayscaleIntensity)));
+        }
+        batch.begin();
+        batch.setColor(1f, 1f, 1f, 1f);
+        batch.draw(postFbo.getColorBufferTexture(), 0f, 0f, (float) scrW, (float) scrH, 0, 0, postFboW, postFboH, false, false);
+        batch.end();
+        lastDrawCalls += batch.renderCalls;
+        if (grayShader != null) batch.setShader(null);
+        batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
     }
 
     private boolean ensureFbo(int w, int h) {
@@ -552,6 +750,7 @@ public final class LibGdxGfx implements Gfx {
         if (batchOpen) { batch.end(); lastDrawCalls += batch.renderCalls; batchOpen = false; }
         layerFbo.end();
         inFbo = false;
+        if (postFboActive && postFbo != null) postFbo.begin();
         curBlendMode = BLEND_NORMAL;
 
         float a = (float) Math.max(0.0, Math.min(1.0, layerAlpha));
@@ -643,7 +842,14 @@ public final class LibGdxGfx implements Gfx {
         float originY = (float) (y - drawY);
         float rotDeg = (float) Math.toDegrees(angle);
 
-        batch.setColor(1f, 1f, 1f, a);
+        if (shaderActive && effectShader != null) {
+            batch.flush();
+            float tw = e.tex.getWidth(), th = e.tex.getHeight();
+            effectShader.setUniformf("u_texelSize", 1f / tw, 1f / th);
+            effectShader.setUniformf("u_uvRect", (e.ox + sx + 0.25f) / tw, (e.oy + sy + 0.25f) / th,
+                    (e.ox + sx + sw - 0.25f) / tw, (e.oy + sy + sh - 0.25f) / th);
+        }
+        batch.setColor(tintR, tintG, tintB, a);
         batch.draw(e.tex, drawX, drawY, originX, originY, aw, ah, 1f, 1f, rotDeg, e.ox + sx, e.oy + sy, sw, sh, flipX, flipY);
     }
 
@@ -683,7 +889,7 @@ public final class LibGdxGfx implements Gfx {
         int row0 = (int) Math.floor((ry0 - y) / th);
         int row1 = (int) Math.floor((ry1 - y - 1e-6) / th);
 
-        batch.setColor(1f, 1f, 1f, a);
+        batch.setColor(tintR, tintG, tintB, a);
         for (int row = row0; row <= row1; row++) {
             double ty = y + row * (double) th;
             double drawH = Math.min(th, (y + h) - ty);
@@ -765,7 +971,14 @@ public final class LibGdxGfx implements Gfx {
         float r = ((fontArgb >> 16) & 0xFF) / 255f;
         float g = ((fontArgb >> 8) & 0xFF) / 255f;
         float b = (fontArgb & 0xFF) / 255f;
-        batch.setColor(r, g, b, finalA);
+        if (shaderActive && effectShader != null) {
+            batch.flush();
+            float tw = tt.tex.getWidth(), th = tt.tex.getHeight();
+            effectShader.setUniformf("u_texelSize", 1f / tw, 1f / th);
+            effectShader.setUniformf("u_uvRect", (tt.ox + 0.25f) / tw, (tt.oy + 0.25f) / th,
+                    (tt.ox + tt.tw - 0.25f) / tw, (tt.oy + tt.th - 0.25f) / th);
+        }
+        batch.setColor(r * tintR, g * tintG, b * tintB, finalA);
         float w = tt.tw / tt.scale;
         float h = tt.th / tt.scale;
         batch.draw(tt.tex, (float) (x - tt.padX), (float) (baselineY - tt.baselineOffset), w, h,
@@ -779,6 +992,9 @@ public final class LibGdxGfx implements Gfx {
             inFbo = false;
         }
         if (layerFbo != null) { layerFbo.dispose(); layerFbo = null; fboW = fboH = 0; }
+        if (postFbo != null) { postFbo.dispose(); postFbo = null; postFboW = postFboH = 0; }
+        if (grayShader != null) { grayShader.dispose(); grayShader = null; }
+        if (effectShader != null) { effectShader.dispose(); effectShader = null; }
         if (whiteTex != null) { whiteTex.dispose(); whiteTex = null; }
         batch.dispose();
         spriteAtlas.dispose();

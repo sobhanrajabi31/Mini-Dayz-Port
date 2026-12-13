@@ -13,6 +13,17 @@ public final class LayoutRenderer {
         drawn = skippedInvisible = unsupported = 0;
         java.util.Arrays.fill(unsupportedByPlugin, 0);
         g.beginFrame(screenWpx, screenHpx, unit);
+        double layoutGray = 0.0;
+        if (layout.effectKinds != null && layout.effectEnabled != null && layout.effectParams != null) {
+            for (int k = 0; k < layout.effectKinds.length; k++) {
+                if (layout.effectKinds[k] == GameData.EFF_GRAYSCALE && layout.effectEnabled[k]
+                        && layout.effectParams[k] != null && layout.effectParams[k].length > 0) {
+                    double v = Math.max(0.0, Math.min(1.0, layout.effectParams[k][0]));
+                    layoutGray = 1.0 - (1.0 - layoutGray) * (1.0 - v);
+                }
+            }
+        }
+        boolean usingPost = layoutGray > 0.005 && g.beginPostProcess();
         double ox = d.designW / 2.0, oy = d.designH / 2.0;      // Construct 2 parallax origin
         boolean openDirect = false;
         double openCx = 0, openCy = 0, openS = -1;
@@ -62,7 +73,7 @@ public final class LayoutRenderer {
                         g.setBlendMode(in.blendMode);
                         fboBlend = in.blendMode;
                     }
-                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
+                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb, fboBlend);
                 }
                 if (fboBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
                 if (usingFbo) g.endLayerTexture(ly.opacity);
@@ -86,7 +97,7 @@ public final class LayoutRenderer {
                         g.setBlendMode(in.blendMode);
                         activeBlend = in.blendMode;
                     }
-                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb);
+                    drawInst(in, layerAlphaMul, g, vl, vt, vr, vb, activeBlend);
                 }
             }
         }
@@ -94,15 +105,12 @@ public final class LayoutRenderer {
             if (activeBlend != Gfx.BLEND_NORMAL) g.setBlendMode(Gfx.BLEND_NORMAL);
             g.popLayer();
         }
+        if (usingPost) g.endPostProcess(layoutGray);
     }
 
     private static void drawSpriteFont(Gfx g, GameData.Inst in, double alpha, double left, double top) {
         if (in.type.tex == null || in.text == null || in.text.isEmpty() || in.sfCharW <= 0 || in.sfCharH <= 0 || in.sfCharset == null || in.sfCharset.isEmpty()) return;
         String tex = in.type.tex;
-        double hue = in.sfHueShift;
-        // Preserve warm orange tint on t746 heat counter across Save/Load even if hueShift wasn't persisted
-        if (hue == 0 && in.type.index == 746 && in.text.startsWith("+")) hue = 50.0;
-        if (Math.abs(hue) >= 5.0) tex = tex + "#hue" + Math.round(hue);
         int iw = g.imageWidth(tex);
         if (iw <= 0) return;
         int cols = Math.max(1, iw / in.sfCharW);
@@ -141,7 +149,7 @@ public final class LayoutRenderer {
         g.sprite(tex, sx, sy, sw, sh, x, y, w, h, 0, 0, 0, alpha);
     }
 
-    private void drawInst(GameData.Inst in, double layerAlphaMul, Gfx g, double vl, double vt, double vr, double vb) {
+    private void drawInst(GameData.Inst in, double layerAlphaMul, Gfx g, double vl, double vt, double vr, double vb, int layerBlend) {
         GameData.Type t = in.type; double alpha = in.opacity * layerAlphaMul;
         double left = in.x - in.hx * in.w, top = in.y - in.hy * in.h;
         if (t.plugin != GameData.P_TILEMAP && t.plugin != GameData.P_PARTICLES) { // cheap rejection before any drawing / text wrapping work
@@ -149,6 +157,79 @@ public final class LayoutRenderer {
             double r = Math.abs(in.w) + Math.abs(in.h);
             if (in.x + r < vl || in.x - r > vr || in.y + r < vt || in.y - r > vb) return;
         }
+        boolean hasTint = false, hasShader = false, overlayGlow = false;
+        if (in.effEnabled != null || t.index == 746) {
+            double tintR = 1.0, tintG = 1.0, tintB = 1.0;
+            double hue = 0.0, sat = 1.0, lum = 1.0;
+            boolean hasSetColor = false;
+            double scR = 1.0, scG = 1.0, scB = 1.0;
+            double outR = 0.0, outG = 0.0, outB = 0.0, outW = 0.0;
+            boolean justOut = false;
+            if (in.effEnabled != null && in.effParams != null && t.effectKinds != null) {
+                for (int ei = 0; ei < t.effectKinds.length && ei < in.effEnabled.length; ei++) {
+                    if (!in.effEnabled[ei]) continue;
+                    double[] p = in.effParams[ei];
+                    if (p == null) continue;
+                    switch (t.effectKinds[ei]) {
+                        case GameData.EFF_TINT:
+                            if (p.length >= 3) {
+                                tintR *= Math.max(0.0, Math.min(2.0, p[0]));
+                                tintG *= Math.max(0.0, Math.min(2.0, p[1]));
+                                tintB *= Math.max(0.0, Math.min(2.0, p[2]));
+                            }
+                            break;
+                        case GameData.EFF_HSL:
+                            if (p.length >= 3) {
+                                hue += p[0];
+                                sat *= p[1];
+                                lum *= p[2];
+                            }
+                            break;
+                        case GameData.EFF_SETCOLOR:
+                            if (p.length >= 3) {
+                                hasSetColor = true;
+                                scR = Math.max(0.0, Math.min(1.0, p[0]));
+                                scG = Math.max(0.0, Math.min(1.0, p[1]));
+                                scB = Math.max(0.0, Math.min(1.0, p[2]));
+                            }
+                            break;
+                        case GameData.EFF_OUTLINE:
+                            if (p.length >= 5 && p[3] > 0.01) {
+                                outR = p[0]; outG = p[1]; outB = p[2];
+                                outW = p[3]; justOut = p[4] >= 0.5;
+                            }
+                            break;
+                        case GameData.EFF_OVERLAY:
+                            if (in.blendMode == Gfx.BLEND_NORMAL) overlayGlow = true;
+                            break;
+                        default: break;
+                    }
+                }
+            }
+            if (t.index == 746 && Math.abs(hue) < 0.001) {
+                if (Math.abs(in.sfHueShift) >= 5.0) hue = in.sfHueShift / 100.0;
+                else if (in.text != null && in.text.startsWith("+")) hue = 0.50;
+            }
+            hasTint = Math.abs(tintR - 1.0) > 0.004 || Math.abs(tintG - 1.0) > 0.004 || Math.abs(tintB - 1.0) > 0.004;
+            hasShader = Math.abs(hue) > 0.002 || Math.abs(sat - 1.0) > 0.004 || Math.abs(lum - 1.0) > 0.004
+                    || hasSetColor || outW > 0.01;
+            if (hasTint) g.setTint(tintR, tintG, tintB);
+            if (hasShader) g.setShaderEffect(hue, sat, lum, hasSetColor, scR, scG, scB, outR, outG, outB, outW, justOut);
+            if (overlayGlow) {
+                g.setBlendMode(Gfx.BLEND_ADDITIVE);
+                alpha *= 0.45;
+            }
+        }
+        try {
+            drawInstBody(in, alpha, g, vl, vt, vr, vb, left, top);
+        } finally {
+            if (overlayGlow) g.setBlendMode(layerBlend);
+            if (hasTint || hasShader) g.clearEffect();
+        }
+    }
+
+    private void drawInstBody(GameData.Inst in, double alpha, Gfx g, double vl, double vt, double vr, double vb, double left, double top) {
+        GameData.Type t = in.type;
         switch (t.plugin) {
             case GameData.P_SPRITE: {
                 if (!in.visible) { skippedInvisible++; return; }
