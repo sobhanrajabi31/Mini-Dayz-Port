@@ -14,6 +14,11 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
   - Added GLES 2.0 `effectShader` (`AdjustHSL`, `SetColor`, and 8-tap `Outline` clamped to `u_uvRect` so atlas neighbors never bleed) and `grayShader` full-frame `postFbo` post-processing for low-blood `Grayscale` + `Hit_effect` (skipped when `intensity <= 0.005` for zero FBO overhead when healthy, while keeping `night` `layerFbo` compositing intact).
   - Routed `FAM_t927` `Tint` (`0.5, 0.5, 0.5`) through `SpriteBatch.setColor` (zero shader switch) and `Overlay` on normal-blend glows (`t401`/`t541`) through additive glow without affecting `BLEND_DEST_OUT` night cutouts (`t252`/`t254`/`t657`/`t822`).
 
+### Fixed
+- **Reload Messages & Sporter 22 HUD Reload (`Engine.java`, `Lib.java`):** Guarded `Check_ammo_inventory` against full-magazine weapons (logging `Weapon fully loaded.` once and skipping inventory search so `No more ammo.` never fires on full guns or missing secondary arrow types `51`/`52`), added `arrContains()`/`inventoryHasItem()` pre-checks for Bow/Crossbow dual-arrow fallback, and wired Sporter 22 (`v1 == 15`) to `t515` HUD reload.
+- **Crossbow 10-Shot Rapid-Fire Burst (`Engine.java`):** Enforced `[0, 1]` clip clamping on `t109`/`t110` (`syncWeaponInvariants()`) and deduplicated ancestor `solTypes` in `Engine.fire()` so a stack of 10 arrows can never leave `v3 == 10` and trigger per-tick `IsTouchingObject(t498)` bursts.
+- **Zombie/Wolf Damage to Deployed Tents & Barricades (`Lib.java`, `Engine.java`):** Registered solid-impact `OnCollision` pulses (`0.70s` melee cadence) in `Lib.bulletTick()` when zombies/wolves (`t247`, `t270`, `t393`, `t848`, `t468`) hit `t391` tents or `t560` barricades (`t336` fr25), destroying `t337` warmzones with `t391` and cleaning up broken barricade colliders.
+
 ---
 
 ## [1.2.10] - 2026-12-11

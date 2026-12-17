@@ -45,6 +45,7 @@ public final class Engine {
     private GameData.Inst menuCreditInst;
     private boolean unlocksCurrentDisabled, unlocksCharsAligned, menuOverlayClosing;
     private double menuOverlayAlpha = 0.0;
+    private int lastReloadFullTick = -10, lastReloadNoAmmoTick = -10;
     public static final int K_NONE = 0, K_BULLET = 1, K_FADE = 2, K_EIGHTDIR = 3, K_PIN = 4, K_SCROLLTO = 5, K_DRAG = 6, K_DESTROYOUT = 7, K_SOLID = 8, K_BOUND = 9, K_CAR = 10, K_FLASH = 11, K_ROTATE = 12, K_SIN = 13, K_ANCHOR = 14, K_TIMER = 15, K_TURRET = 16;
     final List<GameData.Type> tickTypes = new ArrayList<GameData.Type>(), pinTypes = new ArrayList<GameData.Type>(), animTypes = new ArrayList<GameData.Type>();
     final List<GameData.Type> dragTypes = new ArrayList<GameData.Type>(), particleTypes = new ArrayList<GameData.Type>();
@@ -164,6 +165,31 @@ public final class Engine {
         }
         // Track Map/Notebook Pad lifecycle directly (Draw_pad waits 0.1s before calling Pad_load_page, while its caller sets Pad_on=1 immediately)
         boolean inPlayLayout = layout != null && (layout.name.equals("Map") || layout.name.equals("Tutorial"));
+        if (inPlayLayout && "Check_ammo_inventory".equalsIgnoreCase(name) && args != null && args.length > 0) {
+            int ammoId = (int) Values.num(args[0]);
+            GameData.Inst pc = firstLive(172);
+            GameData.Inst wpn = getActiveHeldWeapon(pc);
+            int maxMag = getActiveHeldWeaponMaxMag(pc);
+            if (wpn != null && maxMag > 0 && wpn.vars != null && wpn.vars.length > 3 && Values.num(wpn.vars[3]) >= maxMag) {
+                if (lastReloadFullTick != tickCount) {
+                    lastReloadFullTick = tickCount;
+                    logLocalizedClient(32, 255, 255, 255);
+                }
+                return;
+            }
+            if (ammoId == 51) {
+                if (!inventoryHasItem(pc, 51)) {
+                    if (inventoryHasItem(pc, 52)) return;
+                    lastReloadNoAmmoTick = tickCount;
+                }
+            } else if (ammoId == 52) {
+                if (Values.num(globals.get("Reloading_mag")) != 0
+                        || lastReloadFullTick == tickCount
+                        || lastReloadNoAmmoTick == tickCount) {
+                    return;
+                }
+            }
+        }
         if (inPlayLayout) {
             if ("Draw_pad".equalsIgnoreCase(name)) {
                 padPageLoaded = false;
@@ -178,7 +204,9 @@ public final class Engine {
         funcStack.push(frame);
         try {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
-            if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
+            if (inPlayLayout && ("item_activate".equalsIgnoreCase(name) || "item_activate2".equalsIgnoreCase(name))) {
+                syncWeaponInvariants();
+            } else if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
                 padPageLoaded = true;
             } else if (layout != null && layout.name.equals("Menu") && "menu_draw_options".equalsIgnoreCase(name)) {
                 injectMenuShowFpsButton();
@@ -263,6 +291,19 @@ public final class Engine {
         }
         fire(typeOfPlugin(11), "Touch.cnds.OnTouchObject", null, (double) id);
         if (hitSubMenu) t.tap = false; // prevent finger-up tap from re-opening an empty sub_menu_title on the slot underneath
+        if (layout != null && (layout.name.equals("Map") || layout.name.equals("Tutorial")) && data.types.size() > 515) {
+            GameData.Inst rBtn = firstLive(515);
+            if (rBtn != null && rBtn.visible && hit(rBtn, sx, sy)) {
+                GameData.Inst pc = firstLive(172);
+                if (pc != null && pc.vars != null && pc.vars.length > 26
+                        && (int) Values.num(pc.vars[3]) == 1 && (int) Values.num(pc.vars[1]) == 15
+                        && Values.num(pc.vars[21]) == 0 && Values.num(pc.vars[26]) == 0
+                        && Values.num(globals.get("Building_mode")) == 0
+                        && Values.num(globals.get("Reloading_mag")) == 0) {
+                    callFunction("Check_ammo_inventory", 58.0);
+                }
+            }
+        }
         int mt = typeOfPlugin(Lib.PL_MOUSE);
         if (mt >= 0) {
             fire(mt, "Mouse.cnds.OnAnyClick", null, 0.0, 0.0);
@@ -400,6 +441,7 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
+        lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();
@@ -2155,6 +2197,119 @@ public final class Engine {
             hands.x = pb.x; hands.y = pb.y;
         }
     }
+    private static int primaryMaxMag(int wId) {
+        switch (wId) {
+            case 2: case 44: return 5;
+            case 3: case 5: case 6: case 7: case 10: case 16: case 19: case 21: case 25: case 27: return 30;
+            case 4: return 2;
+            case 8: case 15: case 18: case 29: return 10;
+            case 9: case 11: return 6;
+            case 13: case 14: return 1;
+            case 17: return 7;
+            case 20: return 18;
+            case 22: case 26: return 40;
+            case 23: case 28: case 30: return 20;
+            case 24: return 8;
+            default: return -1;
+        }
+    }
+    private static int pistolMaxMag(int pId) {
+        switch (pId) {
+            case 1: return 15;
+            case 2: case 10: return 7;
+            case 3: return 6;
+            case 4: return 18;
+            case 5: return 10;
+            case 6: return 2;
+            case 7: return 5;
+            case 8: return 12;
+            case 9: return 30;
+            case 11: case 12: return 8;
+            default: return -1;
+        }
+    }
+    private GameData.Inst getActiveHeldWeapon(GameData.Inst pc) {
+        if (pc == null || pc.vars == null || pc.vars.length <= 43) return null;
+        int mode = (int) Values.num(pc.vars[3]);
+        if (mode == 1) return byUid((int) Values.num(pc.vars[2]));
+        if (mode == 2) return byUid((int) Values.num(pc.vars[42]));
+        return null;
+    }
+    private int getActiveHeldWeaponMaxMag(GameData.Inst pc) {
+        if (pc == null || pc.vars == null || pc.vars.length <= 43) return -1;
+        int mode = (int) Values.num(pc.vars[3]);
+        if (mode == 1) return primaryMaxMag((int) Values.num(pc.vars[1]));
+        if (mode == 2) return pistolMaxMag((int) Values.num(pc.vars[43]));
+        return -1;
+    }
+    private boolean inventoryHasItem(GameData.Inst pc, int itemId) {
+        if (pc == null || pc.vars == null || pc.vars.length <= 20) return false;
+        GameData.Inst hands = firstLive(381);
+        if (hands != null && lib.arrContains(hands, itemId)) return true;
+        int[][] slotSpecs = {
+            { 19, 20, 924, 185 }, // Pants
+            { 17, 18, 916, 219 }, // Outerwear
+            { 11, 12, 921, 267 }, // Vest
+            {  9, 10, 913, 189 }  // Backpack
+        };
+        for (int s = 0; s < slotSpecs.length; s++) {
+            int[] sp = slotSpecs[s];
+            if (Values.num(pc.vars[sp[0]]) <= 0) continue;
+            GameData.Inst eq = byUid((int) Values.num(pc.vars[sp[1]]));
+            if (eq == null || eq.dead || eq.vars == null || eq.vars.length == 0) continue;
+            GameData.Inst arrInst = byUid((int) Values.num(eq.vars[0]));
+            if (arrInst != null && !arrInst.dead && lib.arrContains(arrInst, itemId)) return true;
+        }
+        return false;
+    }
+    private void logLocalizedClient(int logIndex, int r, int g, int b) {
+        String msg = (logIndex == 32) ? "Weapon fully loaded." : (logIndex == 9 ? "No more ammo." : "");
+        if (data.types.size() > 537) {
+            GameData.Inst logArr = firstLive(537);
+            if (logArr != null) {
+                String s = Values.str(lib.objExp("Arr.exps.At", logArr.type, logArr, new Object[]{ (double) logIndex }, null));
+                if (s != null && !s.isEmpty() && !"0".equals(s)) msg = s;
+            }
+        }
+        int rgb = (r & 255) | ((g & 255) << 8) | ((b & 255) << 16);
+        callFunction("client_log", msg, (double) rgb);
+    }
+    /** Enforces 1-arrow clip bounds on Bow (t109) / Crossbow (t110) and cleans up solid colliders (t336 fr25) of broken barricades (t560). */
+    private void syncWeaponInvariants() {
+        if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
+        int[] bowTypes = { 109, 110 };
+        for (int bi = 0; bi < bowTypes.length; bi++) {
+            int tid = bowTypes[bi];
+            if (data.types.size() <= tid) continue;
+            List<GameData.Inst> list = data.types.get(tid).live;
+            for (int k = 0, n = list.size(); k < n; k++) {
+                GameData.Inst bw = list.get(k);
+                if (bw.dead || bw.vars == null || bw.vars.length <= 3) continue;
+                double v3 = Values.num(bw.vars[3]);
+                double clamped = Math.max(0.0, Math.min(1.0, Math.floor(v3 + 1e-6)));
+                if (Math.abs(v3 - clamped) > 1e-6) bw.vars[3] = clamped;
+            }
+        }
+        GameData.Inst pc = firstLive(172);
+        if (pc != null && !pc.dead && pc.vars != null && pc.vars.length > 2) {
+            GameData.Inst pri = byUid((int) Values.num(pc.vars[2]));
+            if (pri != null && !pri.dead) {
+                if (pri.type.index == 110 && (int) Values.num(pc.vars[1]) != 14) pc.vars[1] = 14.0;
+                else if (pri.type.index == 109 && (int) Values.num(pc.vars[1]) != 13) pc.vars[1] = 13.0;
+            }
+        }
+        if (data.types.size() > 336) {
+            List<GameData.Inst> cols = data.types.get(336).live;
+            for (int k = cols.size() - 1; k >= 0; k--) {
+                GameData.Inst col = cols.get(k);
+                if (col.dead || col.frame != 25 || col.y < -400 || col.vars == null || col.vars.length == 0) continue;
+                GameData.Inst owner = byUid((int) Values.num(col.vars[0]));
+                if (owner == null || owner.dead || (owner.type.index == 560 && "broken".equals(owner.anim))) {
+                    destroy(col);
+                }
+            }
+        }
+    }
     /** Synchronizes ground and equipped clothing heat bonus (FAM_t909 v8 = maxHeat*cond/100) and player stats t172 vars[27/28/29] when item condition changes. */
     private void syncClothingHeat() {
         if (layout == null || !layout.name.equals("Map") || data.types.size() <= 909) return;
@@ -3159,6 +3314,7 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
+        lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();
@@ -3252,6 +3408,7 @@ public final class Engine {
         syncIdlePlayerAnims();
         syncPlayerRig();
         syncClothingHeat();
+        syncWeaponInvariants();
         syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();
@@ -3332,7 +3489,18 @@ public final class Engine {
             if (t.types == null) { Set<Integer> ts0 = new LinkedHashSet<Integer>(); for (Event p : chain) for (int ti : p.solTypes) ts0.add(ti); collectTypes(t.e, ts0); int[] b0 = new int[ts0.size()]; int q0 = 0; for (int ti : ts0) b0[q0++] = ti; t.types = b0; }
             int callerN = 0; for (Event p = curEvent; p != null; p = p.parent) callerN += p.solTypes.length;
             int[] tsa = t.types;
-            if (callerN > 0) { tsa = java.util.Arrays.copyOf(t.types, t.types.length + callerN); int q = t.types.length; for (Event p = curEvent; p != null; p = p.parent) for (int ti : p.solTypes) tsa[q++] = ti; }
+            if (callerN > 0) {
+                tsa = java.util.Arrays.copyOf(t.types, t.types.length + callerN);
+                int q = t.types.length;
+                for (Event p = curEvent; p != null; p = p.parent) {
+                    for (int ti : p.solTypes) {
+                        boolean dup = false;
+                        for (int k = 0; k < q; k++) if (tsa[k] == ti) { dup = true; break; }
+                        if (!dup) tsa[q++] = ti;
+                    }
+                }
+                if (q < tsa.length) tsa = java.util.Arrays.copyOf(tsa, q);
+            }
             int snapMark = pushSnap(tsa);
             for (int ti : tsa) { GameData.Type ty = data.types.get(ti); ty.solAll = true; ty.sol = EMPTY_SOL; }
             int pushed = 0;
@@ -3937,6 +4105,13 @@ public final class Engine {
         if (i.partners != null) {
             for (GameData.Inst p : new ArrayList<GameData.Inst>(i.partners)) {
                 if (!p.dead && !destroyingSet.contains(p)) destroy(p);
+            }
+        }
+        if (i.type.index == 391 && i.vars != null && i.vars.length > 1) {
+            int warmUid = (int) Values.num(i.vars[1]);
+            if (warmUid > 0) {
+                GameData.Inst wz = uidMap.get(warmUid);
+                if (wz != null && !wz.dead && !destroyingSet.contains(wz)) destroy(wz);
             }
         }
         if (i.type.families.contains(data.types.get(941)) && i.vars.length > 1) {

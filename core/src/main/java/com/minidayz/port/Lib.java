@@ -66,7 +66,7 @@ public final class Lib {
     private final Map<String, List<GameData.Type>> losObstacles = new HashMap<String, List<GameData.Type>>();
     private final Map<String, List<GameData.Type>> turretTargets = new HashMap<String, List<GameData.Type>>();
     private final Map<Integer, double[]> zedSteer = new HashMap<Integer, double[]>();
-    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); registeredCollisions.clear(); markSolidGridDirty(); }
+    void onLayoutReset() { losObstacles.clear(); turretTargets.clear(); zedSteer.clear(); registeredCollisions.clear(); obstacleHitCd.clear(); markSolidGridDirty(); }
     void saveBehLists(java.io.DataOutputStream o) throws java.io.IOException {
         o.writeInt(losObstacles.size());
         for (Map.Entry<String, List<GameData.Type>> en : losObstacles.entrySet()) {
@@ -122,10 +122,17 @@ public final class Lib {
     // ---- collisions: oriented boxes (SAT); "on collision" = overlapping now (or registered during behavior movement) but not on the previous tick
     private Set<Long> prevPairs = new HashSet<Long>(), curPairs = new HashSet<Long>();
     private final Set<Long> registeredCollisions = new HashSet<Long>();
+    private final Map<Long, Double> obstacleHitCd = new HashMap<Long, Double>();
     private void registerCollision(GameData.Inst a, GameData.Inst b) {
         if (a == null || b == null || a == b) return;
         registeredCollisions.add(((long) a.uid << 32) | (b.uid & 0xffffffffL));
         registeredCollisions.add(((long) b.uid << 32) | (a.uid & 0xffffffffL));
+    }
+    boolean arrContains(GameData.Inst in, double val) {
+        ArrS ar = arr(in);
+        if (ar == null) return false;
+        for (Object o : ar.d) if (Values.cmp(o, 0, val)) return true;
+        return false;
     }
     void endTick() { Set<Long> t = prevPairs; prevPairs = curPairs; curPairs = t; curPairs.clear(); registeredCollisions.clear(); timerTick2(); }
 
@@ -239,7 +246,7 @@ public final class Lib {
     void fixTimers(double time) { }
     public String arrDump(GameData.Inst i) { ArrS a = arrays.get(i); if (a == null) return "none"; StringBuilder sb = new StringBuilder(a.cx + "x" + a.cy + "x" + a.cz + "\n"); for (int y = 0; y < a.cy; y++) { for (int x = 0; x < a.cx; x++) sb.append(String.format("%3d", (int) Values.num(a.d[(0 * a.cy + y) * a.cx + x]))); sb.append('\n'); } return sb.toString(); }
     public void arrReset(GameData.Inst i, int x, int y, int z) { ArrS a = arr(i); a.cx = x; a.cy = y; a.cz = z; a.d = new Object[x * y * z]; Arrays.fill(a.d, 0.0); }
-    void resetState() { arrays.clear(); dicts.clear(); listItems.clear(); listSel.clear(); timers.clear(); condState.clear(); }
+    void resetState() { arrays.clear(); dicts.clear(); listItems.clear(); listSel.clear(); timers.clear(); condState.clear(); obstacleHitCd.clear(); }
 
     // =================================================================== conditions
     /** Fast paths of the most frequent object conditions (ids chosen by Engine.objCnd). */
@@ -1394,6 +1401,41 @@ public final class Lib {
         Math.PI * 0.45, -Math.PI * 0.45,
         Math.PI * 0.65, -Math.PI * 0.65
     };
+    private static boolean isObstacleAttacker(int ti) {
+        return ti == 247 || ti == 270 || ti == 393 || ti == 848 || ti == 468;
+    }
+    private GameData.Inst findOverlappingDestructible(GameData.Inst in) {
+        if (in == null || in.dead) return null;
+        if (e.data.types.size() > 391) {
+            List<GameData.Inst> tents = e.data.types.get(391).live;
+            for (int k = 0, n = tents.size(); k < n; k++) {
+                GameData.Inst t = tents.get(k);
+                if (!t.dead && t.y > -400 && t.collisionsEnabled && overlaps(in, t)) return t;
+            }
+        }
+        if (e.data.types.size() > 336) {
+            List<GameData.Inst> cols = e.data.types.get(336).live;
+            for (int k = 0, n = cols.size(); k < n; k++) {
+                GameData.Inst col = cols.get(k);
+                if (col.dead || col.frame != 25 || col.y < -400 || !col.collisionsEnabled) continue;
+                if (col.vars != null && col.vars.length > 0 && overlaps(in, col)) {
+                    GameData.Inst bar = e.byUid((int) Values.num(col.vars[0]));
+                    if (bar != null && !bar.dead && bar.type.index == 560 && !"broken".equals(bar.anim)) return bar;
+                }
+            }
+        }
+        return null;
+    }
+    private void tryRegisterObstacleHit(GameData.Inst attacker, GameData.Inst target) {
+        if (attacker == null || target == null || attacker.dead || target.dead) return;
+        long key = ((long) attacker.uid << 32) | (target.uid & 0xffffffffL);
+        Double nextT = obstacleHitCd.get(key);
+        if (nextT != null && e.time < nextT) return;
+        obstacleHitCd.put(key, e.time + 0.70);
+        prevPairs.remove(key);
+        prevPairs.remove(((long) target.uid << 32) | (attacker.uid & 0xffffffffL));
+        registerCollision(attacker, target);
+    }
     private void bulletTick(GameData.Inst in, String name, double dt) {
         if (e.layout != null && e.layout.name.equals("Map") && in.y < -400) return;
         double[] st = bullet(in, name);
@@ -1419,6 +1461,7 @@ public final class Lib {
         double d = st[0] * dt;
         if (d == 0) return;
         boolean zedOutdoor = e.isZombieEye(in.type.index) && e.layout != null && e.layout.name.equals("Map");
+        boolean canDamageObs = isObstacleAttacker(in.type.index) && e.layout != null && e.layout.name.equals("Map");
         boolean bounceSolids = (st[3] != 0 || zedOutdoor) && !e.solidTypes.isEmpty();
         if (!bounceSolids) {
             in.x += Math.cos(st[6]) * d;
@@ -1428,7 +1471,13 @@ public final class Lib {
             return;
         }
         GameData.Inst chaseTarget = zedOutdoor ? zombieChaseTarget(in, name) : null;
-        if (solidHit(in)) pushOutSolidNearest(in, 24);
+        if (solidHit(in)) {
+            if (canDamageObs) {
+                GameData.Inst obs = findOverlappingDestructible(in);
+                if (obs != null) tryRegisterObstacleHit(in, obs);
+            }
+            pushOutSolidNearest(in, 24);
+        }
         int steps = Math.max(1, Math.min(6, (int) Math.ceil(Math.abs(d) / 8.0)));
         double sd = d / steps;
         if (chaseTarget != null) {
@@ -1459,6 +1508,10 @@ public final class Lib {
                     st[7] += Math.abs(sd);
                     if (mem != null) { in.angle = moveAng; st[6] = moveAng; st[9] = moveAng; }
                     continue;
+                }
+                if (canDamageObs) {
+                    GameData.Inst obs = findOverlappingDestructible(in);
+                    if (obs != null) tryRegisterObstacleHit(in, obs);
                 }
                 // Blocked! Probe both tangent sides around the fence/wall/building to decisively flank the nearest open end
                 in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
@@ -1496,6 +1549,10 @@ public final class Lib {
             if (!solidHit(in)) {
                 st[7] += Math.abs(sd);
                 continue;
+            }
+            if (canDamageObs) {
+                GameData.Inst obs = findOverlappingDestructible(in);
+                if (obs != null) tryRegisterObstacleHit(in, obs);
             }
             in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
             in.x = ox; in.y = oy + dy; boolean hitY = solidHit(in);
