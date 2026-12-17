@@ -59,6 +59,8 @@ public final class Engine {
     private final Map<String, List<Trig>> fnIndex = new HashMap<String, List<Trig>>();
     final Deque<Map<String, Object>> scopes = new ArrayDeque<Map<String, Object>>();
     final List<Wait> waits = new ArrayList<Wait>();
+    private final Map<Event, Integer> eventToId = new IdentityHashMap<Event, Integer>();
+    private final List<Event> idToEvent = new ArrayList<Event>();
     final List<GameData.Inst> deathRow = new ArrayList<GameData.Inst>();
     private final Set<GameData.Inst> deathRowSet = Collections.newSetFromMap(new IdentityHashMap<GameData.Inst, Boolean>());
     final Map<GameData.Type, GameData.Inst> defaults = new HashMap<GameData.Type, GameData.Inst>();
@@ -381,7 +383,7 @@ public final class Engine {
     public byte[] saveStateBytes() throws java.io.IOException {
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream o = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.util.zip.GZIPOutputStream(bo), 1 << 16));
-        o.writeInt(0x4D445A33); o.writeUTF(layout.name);
+        o.writeInt(0x4D445A34); o.writeUTF(layout.name);
         o.writeDouble(scrollX); o.writeDouble(scrollY); o.writeDouble(time); o.writeInt(nextUid); o.writeDouble(timeScale); o.writeBoolean(elseRan);
         o.writeInt(globals.size()); for (Map.Entry<String, Object> g : globals.entrySet()) { o.writeUTF(g.getKey()); putVal(o, g.getValue()); }
         o.writeInt(groupState.size()); for (Map.Entry<String, Boolean> g : groupState.entrySet()) { o.writeUTF(g.getKey()); o.writeBoolean(g.getValue()); }
@@ -396,11 +398,33 @@ public final class Engine {
         for (GameData.Type t : data.types) if (!t.isFamily && !Lib.isSingleton(t.plugin)) for (GameData.Inst i : t.live) if (!i.dead && !placed.contains(i)) rest.add(i);
         o.writeInt(rest.size()); for (GameData.Inst i : rest) writeInst(o, i);
         lib.saveBehLists(o);
+        o.writeInt(waits.size());
+        for (int wi = 0; wi < waits.size(); wi++) {
+            Wait w = waits.get(wi);
+            Integer eid = eventToId.get(w.e);
+            o.writeInt(eid == null ? -1 : eid);
+            o.writeDouble(w.until);
+            o.writeInt(w.nextAct);
+            o.writeInt(w.sol.size());
+            for (Map.Entry<GameData.Type, List<GameData.Inst>> en : w.sol.entrySet()) {
+                o.writeInt(en.getKey().index);
+                List<GameData.Inst> lst = en.getValue();
+                o.writeInt(lst.size());
+                for (int li = 0; li < lst.size(); li++) o.writeInt(lst.get(li).uid);
+            }
+            o.writeBoolean(w.scope != null);
+            if (w.scope != null) {
+                o.writeInt(w.scope.size());
+                for (Map.Entry<String, Object> en : w.scope.entrySet()) {
+                    o.writeUTF(en.getKey()); putVal(o, en.getValue());
+                }
+            }
+        }
         o.close(); return bo.toByteArray();
     }
     public void loadStateBytes(byte[] b) throws java.io.IOException {
         java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(b)), 1 << 16));
-        int magic = in.readInt(); if (magic != 0x4D445A31 && magic != 0x4D445A32 && magic != 0x4D445A33) throw new java.io.IOException("bad save"); boolean v2 = magic >= 0x4D445A32; boolean v3 = magic >= 0x4D445A33;
+        int magic = in.readInt(); if (magic != 0x4D445A31 && magic != 0x4D445A32 && magic != 0x4D445A33 && magic != 0x4D445A34) throw new java.io.IOException("bad save"); boolean v2 = magic >= 0x4D445A32; boolean v3 = magic >= 0x4D445A33; boolean v4 = magic >= 0x4D445A34;
         String lname = in.readUTF(); GameData.Layout src = data.layout(lname); if (src == null) throw new java.io.IOException("layout " + lname);
         double sx = in.readDouble(), sy = in.readDouble(), tm = in.readDouble(); int nu = in.readInt(); double ts = in.readDouble(); boolean er = in.readBoolean();
         Map<String, Object> g = new HashMap<String, Object>(); int ng = in.readInt(); for (int k = 0; k < ng; k++) { String key = in.readUTF(); g.put(key, getVal(in)); }
@@ -435,6 +459,35 @@ public final class Engine {
         scrollX = sx; scrollY = sy; time = tm; nextUid = Math.max(nextUid, nu); timeScale = ts; elseRan = er;
         active.clear(); activate(layout.sheet);
         if (v3) lib.loadBehLists(in);
+        if (v4) {
+            int nw = in.readInt();
+            for (int wi = 0; wi < nw; wi++) {
+                int eid = in.readInt();
+                double until = in.readDouble();
+                int nextAct = in.readInt();
+                int nsol = in.readInt();
+                Wait w = new Wait();
+                w.until = until;
+                w.nextAct = nextAct;
+                w.e = (eid >= 0 && eid < idToEvent.size()) ? idToEvent.get(eid) : null;
+                for (int si = 0; si < nsol; si++) {
+                    GameData.Type ty = data.types.get(in.readInt());
+                    int cnt = in.readInt();
+                    List<GameData.Inst> lst = new ArrayList<GameData.Inst>(cnt);
+                    for (int li = 0; li < cnt; li++) {
+                        GameData.Inst inst = uidMap.get(in.readInt());
+                        if (inst != null && !inst.dead) lst.add(inst);
+                    }
+                    w.sol.put(ty, lst);
+                }
+                if (in.readBoolean()) {
+                    int nsc = in.readInt();
+                    w.scope = new HashMap<String, Object>(nsc);
+                    for (int sci = 0; sci < nsc; sci++) w.scope.put(in.readUTF(), getVal(in));
+                }
+                if (w.e != null) waits.add(w);
+            }
+        }
         lib.fixTimers(tm);
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
         padWasOpen = false; padReady = false; padPageLoaded = false; padCloseSoundPlayed = false; padAnim = 1.0; padCloseAnim = 0.0; padCurOffY = 0.0; padDimAlpha = 0.0; padDimInst = null;
@@ -442,10 +495,12 @@ public final class Engine {
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
-        GameData.Inst loadedPc = firstLive(172);
-        if (loadedPc != null && loadedPc.vars != null && loadedPc.vars.length > 21) loadedPc.vars[21] = 0.0;
-        if (globals.containsKey("Reloading_mag")) globals.put("Reloading_mag", 0.0);
-        if (globals.containsKey("inventory_reloader")) globals.put("inventory_reloader", 0.0);
+        if (!v4 || waits.isEmpty()) {
+            GameData.Inst loadedPc = firstLive(172);
+            if (loadedPc != null && loadedPc.vars != null && loadedPc.vars.length > 21) loadedPc.vars[21] = 0.0;
+            if (globals.containsKey("Reloading_mag")) globals.put("Reloading_mag", 0.0);
+            if (globals.containsKey("inventory_reloader")) globals.put("inventory_reloader", 0.0);
+        }
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();
@@ -3224,6 +3279,7 @@ public final class Engine {
         for (int k = 0; k < evs.size(); k++) {
             Event e = evs.get(k);
             if (e.kind != EventModel.EV_BLOCK) continue;
+            if (!eventToId.containsKey(e)) { eventToId.put(e, idToEvent.size()); idToEvent.add(e); }
             e.topLevel = top; e.parent = parent;
             if (e.isGroup && e.groupName != null) {
                 String gl = e.groupName.toLowerCase();
@@ -3443,6 +3499,11 @@ public final class Engine {
             boolean ok = false;
             if (b != null) try { loadStateBytes(b); ok = true; } catch (java.io.IOException ex) { note("loadstate:" + ex); }
             fire(-1, ok ? "system.cnds.OnLoadComplete" : "system.cnds.OnLoadFailed", null);
+            if (ok && layout != null && layout.name.equals("Map")) {
+                callFunction("items_update");
+                callFunction("Recheck_inventory_cards");
+                lib.updatePins();
+            }
         }
     }
     private void runTop(Event e) {

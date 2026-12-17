@@ -8,6 +8,7 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 ## [1.2.13] - 2026-12-17
 
 ### Fixed
+- **Save/Load Active `Wait` Timers & Inventory UI (`Engine.java`):** Upgraded save format (`0x4D445A34`) to serialize/restore active `Engine.waits` (event ID, due time, next action, SOL UIDs, local scope) so mid-action saves (bandaging, eating, repairing, reloading) resume and apply their effect on reload instead of losing consumed items, and refreshed `items_update` + `Recheck_inventory_cards` + `updatePins()` on `LoadState` to prevent misaligned inventory slots.
 - **Save/Load Mid-Action Softlock (`Engine.java`, `Lib.java`):** Cleared transient `Wait()`-guarded action locks (`t172.vars[21]`, `Reloading_mag`, `inventory_reloader`) in `loadStateBytes()` after `waits.clear()` so saving during timed actions (cleaning, bandaging, eating, reloading) never permanently locks inventory/use actions on reload, and cleared `prevPairs`/`curPairs`/`registeredCollisions`/`zedSteer` in `Lib.resetState()`.
 
 ---

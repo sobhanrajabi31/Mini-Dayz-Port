@@ -19,6 +19,7 @@
 |---|---|---|---|---|---|
 | CAND-001 | `TRACE-001` | `INV-01` (Item Conservation) | V2 | `core/src/test/java/qa/Bug001GroundUseDestroysItemTest.java` | `BUG-001` (V2 verified fix) |
 | CAND-002 | `TRACE-002` | `INV-03`, `INV-06` (Save/Load & No Softlock) | V2 | `core/src/test/java/qa/Bug002SaveLoadActionSoftlockTest.java` | `BUG-002` (V2 verified fix) |
+| CAND-003 | `TRACE-003` | `INV-01`, `INV-03` (Wait Preservation) | V2 | `core/src/test/java/qa/Bug003SaveLoadMidBandageTest.java` | `BUG-003` (V2 verified fix) |
 
 ## Exit criteria
 - Core systems traced: 1 / 6 (`stop-each` pauses on first confirmed bug)
