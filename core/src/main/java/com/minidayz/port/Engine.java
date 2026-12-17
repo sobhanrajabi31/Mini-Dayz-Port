@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.11";
+    public static final String PORT_VERSION = "1.2.12-test";
     public static final int BTN_SHOW_FPS = 9901;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -206,6 +206,7 @@ public final class Engine {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
             if (inPlayLayout && ("item_activate".equalsIgnoreCase(name) || "item_activate2".equalsIgnoreCase(name))) {
                 syncWeaponInvariants();
+        spawnBug001TestItems();
             } else if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
                 padPageLoaded = true;
             } else if (layout != null && layout.name.equals("Menu") && "menu_draw_options".equalsIgnoreCase(name)) {
@@ -441,7 +442,9 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
+        bug001TestItemsSpawned = false;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
+        bug001TestItemsSpawned = false;
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();
@@ -2274,6 +2277,35 @@ public final class Engine {
         int rgb = (r & 255) | ((g & 255) << 8) | ((b & 255) << 16);
         callFunction("client_log", msg, (double) rgb);
     }
+    private boolean bug001TestItemsSpawned;
+    // TEMP v1.2.12-test: remove before official v1.2.12 release
+    private void spawnBug001TestItems() {
+        if (bug001TestItemsSpawned || layout == null || !layout.name.equals("Map") || Values.num(globals.get("level_loading")) != 0.0) return;
+        GameData.Inst pb = firstLive(184);
+        if (pb == null || pb.dead || pb.y <= 0) return;
+        bug001TestItemsSpawned = true;
+        GameData.Type gunType = data.types.get(45);
+        GameData.Type fam909 = data.types.get(909);
+        Integer off909 = gunType.famVarOff.get(fam909);
+        if (off909 != null) {
+            GameData.Inst gun100 = create(gunType, pb.layer.name, pb.x + 26.0, pb.y - 12.0);
+            if (gun100 != null && gun100.vars != null && off909 + 6 < gun100.vars.length) gun100.vars[off909 + 6] = 100.0;
+            GameData.Inst gun50 = create(gunType, pb.layer.name, pb.x + 26.0, pb.y + 18.0);
+            if (gun50 != null && gun50.vars != null && off909 + 6 < gun50.vars.length) gun50.vars[off909 + 6] = 50.0;
+        }
+        GameData.Type fam912 = data.types.get(912);
+        for (GameData.Type t : fam912.members) {
+            GameData.Inst tpl = defaults.get(t);
+            Integer off = t.famVarOff.get(fam912);
+            if (tpl != null && off != null && tpl.vars != null && off + 2 < tpl.vars.length && (int) Values.num(tpl.vars[off + 2]) == 36) {
+                GameData.Inst k1 = create(t, pb.layer.name, pb.x + 52.0, pb.y - 10.0);
+                if (k1 != null && k1.vars != null && off + 1 < k1.vars.length) k1.vars[off + 1] = 1.0;
+                GameData.Inst k2 = create(t, pb.layer.name, pb.x + 52.0, pb.y + 16.0);
+                if (k2 != null && k2.vars != null && off + 1 < k2.vars.length) k2.vars[off + 1] = 1.0;
+                break;
+            }
+        }
+    }
     /** Enforces 1-arrow clip bounds on Bow (t109) / Crossbow (t110) and cleans up solid colliders (t336 fr25) of broken barricades (t560). */
     private void syncWeaponInvariants() {
         if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
@@ -2602,14 +2634,12 @@ public final class Engine {
             GameData.Type fam912 = data.types.size() > 912 ? data.types.get(912) : null;
             Integer famOff = fam912 != null ? gItem.type.famVarOff.get(fam912) : null;
             int vIdx = (famOff != null ? famOff : 0) + 1;
-            if ("Mismatch".equalsIgnoreCase(Values.str(ret))) {
-                // Wrong caliber or full magazine — leave ground ammo untouched
-            } else if ("zero".equals(Values.str(ret))) {
-                if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = 0.0;
-            } else if (Values.num(ret) > 0) {
+            if (Values.cmp(ret, 4, 0.0)) {
                 if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = Values.num(ret);
-            } else {
+            } else if (Values.cmp(ret, 3, 0.0)) {
                 destroy(gItem);
+            } else if (Values.cmp(ret, 0, "zero")) {
+                if (vIdx >= 0 && vIdx < gItem.vars.length) gItem.vars[vIdx] = 0.0;
             }
         }
         callFunction("Hide_sub_menu");
@@ -3314,7 +3344,9 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
+        bug001TestItemsSpawned = false;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
+        bug001TestItemsSpawned = false;
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();
@@ -3409,6 +3441,7 @@ public final class Engine {
         syncPlayerRig();
         syncClothingHeat();
         syncWeaponInvariants();
+        spawnBug001TestItems();
         syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();

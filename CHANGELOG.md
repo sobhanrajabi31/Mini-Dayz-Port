@@ -5,6 +5,16 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
+## [1.2.12] - 2026-12-17
+
+### Fixed
+- **Ground Sub-Menu Item Loss (`Engine.java`):** Replaced ad-hoc return checks in `handleGroundSubMenuTap()` with the exact Construct 2 3-way `Values.cmp` check (`> 0`, `<= 0`, `== "zero"`) so non-numeric refusal strings from `item_activate` (e.g. `"lol"` when cleaning a 100%-condition weapon or attaching an incompatible/duplicate mod) leave ground `pickpile` items intact instead of destroying them.
+
+### Changed
+- **Pre-Release Version Badge (`Engine.java`):** Suffixed `PORT_VERSION` with `-test` on pre-release builds (`Port v1.2.12-test` on the Main Menu) and stripped it for official `main` releases (`Port v1.2.12`).
+
+---
+
 ## [1.2.11] - 2026-12-13
 
 ### Added
