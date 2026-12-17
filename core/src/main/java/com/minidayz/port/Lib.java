@@ -1511,7 +1511,16 @@ public final class Lib {
                 }
                 if (canDamageObs) {
                     GameData.Inst obs = findOverlappingDestructible(in);
-                    if (obs != null) tryRegisterObstacleHit(in, obs);
+                    if (obs != null) {
+                        tryRegisterObstacleHit(in, obs);
+                        if (obs == chaseTarget) {
+                            in.x = ox; in.y = oy;
+                            zedSteer.remove(in.uid);
+                            double face = Math.atan2(obs.y - oy, obs.x - ox);
+                            in.angle = face; st[6] = face; st[9] = face;
+                            break;
+                        }
+                    }
                 }
                 // Blocked! Probe both tangent sides around the fence/wall/building to decisively flank the nearest open end
                 in.x = ox + dx; in.y = oy; boolean hitX = solidHit(in);
