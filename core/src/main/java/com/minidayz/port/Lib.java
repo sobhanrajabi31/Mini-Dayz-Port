@@ -246,7 +246,7 @@ public final class Lib {
     void fixTimers(double time) { }
     public String arrDump(GameData.Inst i) { ArrS a = arrays.get(i); if (a == null) return "none"; StringBuilder sb = new StringBuilder(a.cx + "x" + a.cy + "x" + a.cz + "\n"); for (int y = 0; y < a.cy; y++) { for (int x = 0; x < a.cx; x++) sb.append(String.format("%3d", (int) Values.num(a.d[(0 * a.cy + y) * a.cx + x]))); sb.append('\n'); } return sb.toString(); }
     public void arrReset(GameData.Inst i, int x, int y, int z) { ArrS a = arr(i); a.cx = x; a.cy = y; a.cz = z; a.d = new Object[x * y * z]; Arrays.fill(a.d, 0.0); }
-    void resetState() { arrays.clear(); dicts.clear(); listItems.clear(); listSel.clear(); timers.clear(); condState.clear(); obstacleHitCd.clear(); }
+    void resetState() { arrays.clear(); dicts.clear(); listItems.clear(); listSel.clear(); timers.clear(); condState.clear(); obstacleHitCd.clear(); prevPairs.clear(); curPairs.clear(); registeredCollisions.clear(); zedSteer.clear(); }
 
     // =================================================================== conditions
     /** Fast paths of the most frequent object conditions (ids chosen by Engine.objCnd). */

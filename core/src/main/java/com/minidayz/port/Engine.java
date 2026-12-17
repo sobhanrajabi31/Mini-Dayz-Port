@@ -36,7 +36,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.12";
+    public static final String PORT_VERSION = "1.2.13-test";
     public static final int BTN_SHOW_FPS = 9901;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -442,6 +442,10 @@ public final class Engine {
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
+        GameData.Inst loadedPc = firstLive(172);
+        if (loadedPc != null && loadedPc.vars != null && loadedPc.vars.length > 21) loadedPc.vars[21] = 0.0;
+        if (globals.containsKey("Reloading_mag")) globals.put("Reloading_mag", 0.0);
+        if (globals.containsKey("inventory_reloader")) globals.put("inventory_reloader", 0.0);
         seenZedEyes.clear();
         sweptTrees.clear();
         sweptBushes.clear();

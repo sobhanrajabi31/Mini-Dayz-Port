@@ -5,6 +5,13 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
+## [1.2.13] - 2026-12-17
+
+### Fixed
+- **Save/Load Mid-Action Softlock (`Engine.java`, `Lib.java`):** Cleared transient `Wait()`-guarded action locks (`t172.vars[21]`, `Reloading_mag`, `inventory_reloader`) in `loadStateBytes()` after `waits.clear()` so saving during timed actions (cleaning, bandaging, eating, reloading) never permanently locks inventory/use actions on reload, and cleared `prevPairs`/`curPairs`/`registeredCollisions`/`zedSteer` in `Lib.resetState()`.
+
+---
+
 ## [1.2.12] - 2026-12-17
 
 ### Fixed

@@ -8,7 +8,7 @@
 | System | Impact | Likelihood | Uncertainty | Priority | Personas | Traces | Level reached | Status |
 |---|---:|---:|---:|---:|---|---|---|---|
 | Inventory / Ground Items | 5 | 4 | 2 | 1 | Breaker, Newcomer | `TRACE-001` | V2 | in progress |
-| Save / Load | 5 | 3 | 4 | 2 | Long-session | — | — | not started |
+| Save / Load | 5 | 3 | 4 | 2 | Long-session | `TRACE-002` | V2 | done |
 | Combat / Weapons | 4 | 3 | 3 | 3 | Hurried, Breaker | — | — | not started |
 | Zombies / NPCs | 4 | 3 | 3 | 4 | Breaker, Exploiter | — | — | not started |
 | Building / Tents / Campfires | 3 | 3 | 3 | 5 | Breaker | — | — | not started |
@@ -18,6 +18,7 @@
 | ID | Trace | Invariant | Level | Test / scenario | Status |
 |---|---|---|---|---|---|
 | CAND-001 | `TRACE-001` | `INV-01` (Item Conservation) | V2 | `core/src/test/java/qa/Bug001GroundUseDestroysItemTest.java` | `BUG-001` (V2 verified fix) |
+| CAND-002 | `TRACE-002` | `INV-03`, `INV-06` (Save/Load & No Softlock) | V2 | `core/src/test/java/qa/Bug002SaveLoadActionSoftlockTest.java` | `BUG-002` (V2 verified fix) |
 
 ## Exit criteria
 - Core systems traced: 1 / 6 (`stop-each` pauses on first confirmed bug)
