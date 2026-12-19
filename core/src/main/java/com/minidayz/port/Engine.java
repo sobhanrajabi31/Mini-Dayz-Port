@@ -29,7 +29,10 @@ public final class Engine {
         }
         fire(typeOfPlugin(Lib.PL_BROWSER), "Browser.cnds.OnBackButton", null);
     }
-    public void pageVisibility(boolean visible) { fire(typeOfPlugin(Lib.PL_BROWSER), visible ? "Browser.cnds.OnPageVisible" : "Browser.cnds.OnPageHidden", null); }
+    public void pageVisibility(boolean visible) {
+        if (!visible) { touches.clear(); stickTouch = -1; }
+        fire(typeOfPlugin(Lib.PL_BROWSER), visible ? "Browser.cnds.OnPageVisible" : "Browser.cnds.OnPageHidden", null);
+    }
     final List<Object[]> queued = new ArrayList<Object[]>();         // triggers delivered at the start of the next tick
     final Deque<Loop> loops = new ArrayDeque<Loop>();
     /** A looping condition (Repeat, For, ForEach, While, XML ForEach...). */
@@ -123,6 +126,19 @@ public final class Engine {
     String pendingLayout; int nextUid = 1000000; boolean elseRan;
     public Map<String, Integer> fnCalls;                                 // debugging: how often each function was called
     /** Calls a game function by name (like the Function plugin's Call function action). */
+    private static final class PendingTentWarn { double fireAt; Object[] args; PendingTentWarn(double f, Object[] a) { fireAt = f; args = a; } }
+    private final List<PendingTentWarn> tentWarnQueue = new ArrayList<PendingTentWarn>();
+    private boolean inTentNoice;
+    private boolean isTentNoiceCall(Object[] args) {
+        if (layout == null || !layout.name.equals("Map") || args == null || args.length < 3 || Values.num(args[2]) < 900.0 || data.types.size() <= 391) return false;
+        double nx = Values.num(args[0]), ny = Values.num(args[1]);
+        List<GameData.Inst> tents = data.types.get(391).live;
+        for (int k = 0, n = tents.size(); k < n; k++) {
+            GameData.Inst t = tents.get(k);
+            if (!t.dead && Math.hypot(t.x - nx, t.y - ny) <= 24.0) return true;
+        }
+        return false;
+    }
     public void callFunction(String name, Object... args) { invokeFunction(typeOfPlugin(Lib.PL_FUNCTION), name, args); }
     public final List<GameData.Type> solidTypes = new ArrayList<GameData.Type>();   // object types with the Solid behaviour
     public double shakeMag, shakeStart, shakeEnd; public int shakeMode;      // scrollto.Shake
@@ -202,8 +218,18 @@ public final class Engine {
                 hideMinimapPlayerMarker();
             }
         }
+        if (inTentNoice && "warn_zed".equalsIgnoreCase(name) && args != null && args.length >= 5) {
+            GameData.Inst inst0 = byUid((int) Values.num(args[0]));
+            double tx = Values.num(args[1]), ty = Values.num(args[2]);
+            if (inst0 == null || inst0.dead || Math.hypot(inst0.x - tx, inst0.y - ty) > 48.0) {
+                tentWarnQueue.add(new PendingTentWarn(time + Math.random() * 1.8, Arrays.copyOf(args, args.length)));
+                return;
+            }
+        }
         FuncFrame frame = new FuncFrame(args);
         funcStack.push(frame);
+        boolean prevTentNoice = inTentNoice;
+        if ("noice".equalsIgnoreCase(name) && isTentNoiceCall(args)) inTentNoice = true;
         try {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
             if (inPlayLayout && ("item_activate".equalsIgnoreCase(name) || "item_activate2".equalsIgnoreCase(name))) {
@@ -217,6 +243,7 @@ public final class Engine {
                 injectPauseShowFpsButton();
             }
         } finally {
+            inTentNoice = prevTentNoice;
             funcStack.pop();
             FuncFrame parent = funcStack.peek();
             if (parent != null) parent.lastChildRetVal = frame.retVal;
@@ -235,6 +262,7 @@ public final class Engine {
     public double mouseX, mouseY;
 
     public void touchDown(int id, double sx, double sy) {
+        for (int k = touches.size() - 1; k >= 0; k--) if (touches.get(k).id == id) touches.remove(k);
         TouchPt t = new TouchPt(); t.id = id; t.x = sx; t.y = sy; t.sx = sx; t.sy = sy; t.t0 = time; t.index = touches.size(); touches.add(t); lastTouch = t;
         mouseX = sx; mouseY = sy;
         // Handle native Show FPS toggle button in Main Menu Options and In-Game Pause/Options
@@ -299,7 +327,7 @@ public final class Engine {
             if (rBtn != null && rBtn.visible && hit(rBtn, sx, sy)) {
                 GameData.Inst pc = firstLive(172);
                 if (pc != null && pc.vars != null && pc.vars.length > 26
-                        && (int) Values.num(pc.vars[3]) == 1 && (int) Values.num(pc.vars[1]) == 15
+                        && (int) Values.num(pc.vars[3]) == 1 && (int) Values.num(pc.vars[1]) == 14
                         && Values.num(pc.vars[21]) == 0 && Values.num(pc.vars[26]) == 0
                         && Values.num(globals.get("Building_mode")) == 0
                         && Values.num(globals.get("Reloading_mag")) == 0) {
@@ -433,6 +461,7 @@ public final class Engine {
         // --- the world is rebuilt: nothing of the running layout survives
         for (GameData.Type t : data.types) { t.live.clear(); t.sol = EMPTY_SOL; t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); queued.clear(); uidMap.clear();
+        tentWarnQueue.clear(); inTentNoice = false;
         lib.resetState();
         layout = src.copy();
         List<int[]> pus = new ArrayList<int[]>(); List<GameData.Inst> order = new ArrayList<GameData.Inst>();
@@ -3376,6 +3405,7 @@ public final class Engine {
         for (GameData.Type t : data.types) if (t.global) for (GameData.Inst i : t.live) if (!i.dead) { keep.add(i); keepUids.add(i.uid); }
         for (GameData.Type t : data.types) { t.live.clear(); t.sol = EMPTY_SOL; t.solAll = true; }
         waits.clear(); deathRow.clear(); deathRowSet.clear(); scopes.clear(); funcStack.clear(); topReturnValue = 0.0; touches.clear(); groupState.clear();
+        tentWarnQueue.clear(); inTentNoice = false;
         syncGroupArrayFromMaps();
         menuCreditInst = null;
         invWasOpen = false; invAnim = 1.0; invSlideT = 1.0; invDimAlpha = 0.0; invDimInst = null;
@@ -3464,6 +3494,17 @@ public final class Engine {
         if (!queued.isEmpty()) { List<Object[]> q = new ArrayList<Object[]>(queued); queued.clear();
             for (Object[] f : q) fire((Integer) f[0], (String) f[1], null, (Object[]) f[2]); }
         resumeWaits();
+        if (!tentWarnQueue.isEmpty()) {
+            for (int qi = 0; qi < tentWarnQueue.size(); ) {
+                PendingTentWarn pw = tentWarnQueue.get(qi);
+                if (time >= pw.fireAt) {
+                    tentWarnQueue.remove(qi);
+                    callFunction("warn_zed", pw.args);
+                } else {
+                    qi++;
+                }
+            }
+        }
         if (prof != null) { profAdd("T queued+waits", a0); a0 = System.nanoTime(); }
         for (int si = 0, sn = active.size(); si < sn; si++) {
             Event[] rt = active.get(si).runnableTop;
