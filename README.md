@@ -6,7 +6,7 @@
 
 **A native Java + LibGDX (OpenGL ES) port of Mini DAYZ (v1.4.1) for Android 7–16.**
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.12-3DDC84?style=flat-square&logo=github)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases/tag/v1.2.12)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.13-3DDC84?style=flat-square&logo=github)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases/tag/v1.2.13)
 [![Android](https://img.shields.io/badge/Android-7–16%20(API%2021–36)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases)
 [![Engine](https://img.shields.io/badge/Engine-Java%20%2B%20LibGDX%201.14.0-E76F00?style=flat-square)](https://libgdx.com/)
 [![Offline](https://img.shields.io/badge/Offline-100%25%20%7C%20No%20Ads-1E88E5?style=flat-square)](#overview)
@@ -97,7 +97,7 @@ python scripts/render_release_notes.py --changelog CHANGELOG.md --check-all
 - [x] **1.2.10:** Runtime `ShelfAtlas` atlases, VM/grid perf, menu/unlocks/Perks transitions, 3-tier NPC depth
 - [x] **1.2.11:** WebGL shader effects (`Grayscale`, `Hit_effect`, `AdjustHSL`, `Outline`, `Tint`, `Overlay`)
 - [x] **1.2.12:** Ground item conservation fix, pre-release `-test` version badge
-- [ ] **1.2.13** *(In Progress)*: Save/Load `v4` (`Wait` timer preservation), zombie tent attack & staggered AI, two-audience docs
+- [x] **1.2.13:** Save/Load `v4` (`Wait` timer preservation), zombie tent attack & staggered AI, two-audience docs & release renderer
 - [ ] **2.0.0+** *(Planned)*: New features & Windows PC cross-platform build (mouse & keyboard)
 
 ## Limitations

@@ -39,7 +39,7 @@ public final class Engine {
     public abstract static class Loop { public int index = -1; public String name; public abstract boolean next(); public void iterEnd() {} }
 
     /** Port build revision displayed on the Main Menu (incremented with every update). */
-    public static final String PORT_VERSION = "1.2.13-test";
+    public static final String PORT_VERSION = "1.2.13";
     public static final int BTN_SHOW_FPS = 9901;
     static final List<GameData.Inst> EMPTY_SOL = Collections.emptyList();
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -234,7 +234,6 @@ public final class Engine {
             fire(fnObjType, "Function.cnds.OnFunction", null, name);
             if (inPlayLayout && ("item_activate".equalsIgnoreCase(name) || "item_activate2".equalsIgnoreCase(name))) {
                 syncWeaponInvariants();
-        spawnTentTestItem();
             } else if (inPlayLayout && "Pad_load_page".equalsIgnoreCase(name)) {
                 padPageLoaded = true;
             } else if (layout != null && layout.name.equals("Menu") && "menu_draw_options".equalsIgnoreCase(name)) {
@@ -524,7 +523,6 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
-        tentTestItemSpawned = false;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
         if (!v4 || waits.isEmpty()) {
             GameData.Inst loadedPc = firstLive(172);
@@ -2364,15 +2362,6 @@ public final class Engine {
         int rgb = (r & 255) | ((g & 255) << 8) | ((b & 255) << 16);
         callFunction("client_log", msg, (double) rgb);
     }
-    private boolean tentTestItemSpawned;
-    // TEMP v1.2.13-test: remove before official v1.2.13 release
-    private void spawnTentTestItem() {
-        if (tentTestItemSpawned || layout == null || !layout.name.equals("Map") || Values.num(globals.get("level_loading")) != 0.0) return;
-        GameData.Inst pb = firstLive(184);
-        if (pb == null || pb.dead || pb.y <= 0) return;
-        tentTestItemSpawned = true;
-        callFunction("Spawn_drop", 456.0, pb.x + 36.0, pb.y, 100.0);
-    }
     /** Enforces 1-arrow clip bounds on Bow (t109) / Crossbow (t110) and cleans up solid colliders (t336 fr25) of broken barricades (t560). */
     private void syncWeaponInvariants() {
         if (layout == null || (!layout.name.equals("Map") && !layout.name.equals("Tutorial"))) return;
@@ -3413,7 +3402,6 @@ public final class Engine {
         pauseWasOpen = false; pauseAnim = 1.0; pauseCurOffY = 0.0; pauseDimAlpha = 0.0; pauseDimInst = null;
         perkWasOpen = false; perkAnim = 1.0; perkCurOffY = 0.0; perkDimAlpha = 0.0; perkDimInst = null; perkLastTab = -1; perkBaseOp.clear();
         wasInCar = false; lastDrivenCarUid = -1;
-        tentTestItemSpawned = false;
         lastReloadFullTick = -10; lastReloadNoAmmoTick = -10;
         seenZedEyes.clear();
         sweptTrees.clear();
@@ -3520,7 +3508,6 @@ public final class Engine {
         syncPlayerRig();
         syncClothingHeat();
         syncWeaponInvariants();
-        spawnTentTestItem();
         syncVehicleState();
         syncNpcAndTargeter();
         syncObstacleDepth();

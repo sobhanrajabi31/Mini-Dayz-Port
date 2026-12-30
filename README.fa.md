@@ -6,7 +6,7 @@
 
 **پورت بومی Java + LibGDX (OpenGL ES) بازی Mini DAYZ (نسخه 1.4.1) برای اندروید 7 تا 16.**
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.12-3DDC84?style=flat-square&logo=github)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases/tag/v1.2.12)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.13-3DDC84?style=flat-square&logo=github)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases/tag/v1.2.13)
 [![Android](https://img.shields.io/badge/Android-7–16%20(API%2021–36)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/sobhanrajabi31/Mini-Dayz-Port/releases)
 [![Engine](https://img.shields.io/badge/Engine-Java%20%2B%20LibGDX%201.14.0-E76F00?style=flat-square)](https://libgdx.com/)
 [![Offline](https://img.shields.io/badge/Offline-100%25%20%7C%20No%20Ads-1E88E5?style=flat-square)](#مرور-کلی)
@@ -71,8 +71,7 @@ python scripts/render_release_notes.py --changelog CHANGELOG.md --check-all
 
 ## نقشه راه
 
-- [x] **1.0.x تا 1.2.12:** موتور بومی، فیزیک و LOS، صدای سه‌بعدی، نورپردازی شب، ذرات و ماشین‌ها، سازگاری اندروید 7–16، اطلس‌های گرافیکی، شیدرها و رفع باگ‌های هسته.
-- [ ] **1.2.13** *(در حال انجام)*: Save/Load `v4` (حفظ تایمرهای `Wait`)، اصلاح حمله زامبی به چادر و مستندسازی دو‌مخاطبی.
+- [x] **1.0.x تا 1.2.13:** موتور بومی، فیزیک و LOS، صدای سه‌بعدی، نورپردازی شب، ذرات و ماشین‌ها، سازگاری اندروید 7–16، اطلس‌های گرافیکی، شیدرها، Save/Load `v4`، اصلاح حمله زامبی به چادر و مستندسازی دو‌مخاطبی.
 - [ ] **2.0.0+** *(برنامه‌ریزی‌شده)*: ویژگی‌های جدید و نسخه ویندوز (موس و کیبورد).
 
 ## محدودیت‌ها

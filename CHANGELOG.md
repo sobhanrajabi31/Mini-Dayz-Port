@@ -5,7 +5,7 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 
 ---
 
-## [1.2.13] - 2026-12-17
+## [1.2.13] - 2026-12-30
 
 ### Highlights
 - **Zombies & Tents:** Zombies drawn to a deployed tent now stop beside it and attack it instead of bouncing away or moving in robotic lockstep.
@@ -17,6 +17,7 @@ Versioning: `1.x.y` = native Java/LibGDX port & vanilla parity; `2.0.0+` = new f
 - **Zombie Tent-Attack Focus (`Lib.java`):** Stopped `bulletTick()` from triggering a `1.25s` sideways flank when a zombie/wolf hits the exact destructible target it is chasing (`obs == chaseTarget`, e.g. deployed tent `t391`), keeping it facing and attacking the tent on the `0.70s` melee cadence.
 - **Save/Load Active `Wait` Timers & Inventory UI (`Engine.java`):** Upgraded save format (`0x4D445A34`) to serialize/restore active `Engine.waits` (event ID, due time, next action, SOL UIDs, local scope) so mid-action saves resume and apply their effect on reload instead of losing consumed items; refreshed `items_update` + `Recheck_inventory_cards` + `updatePins()` on `LoadState` to prevent misaligned inventory slots.
 - **Save/Load Mid-Action Softlock (`Engine.java`, `Lib.java`):** Cleared transient `Wait()`-guarded action locks (`t172.vars[21]`, `Reloading_mag`, `inventory_reloader`) in `loadStateBytes()` after `waits.clear()` so saving during timed actions never permanently locks inventory/use actions on reload; cleared `prevPairs`/`curPairs`/`registeredCollisions`/`zedSteer` in `Lib.resetState()`.
+- **Two-Audience Release Docs (`scripts/render_release_notes.py`, `.github/workflows/build-apk.yml`, `.github/workflows/sync-release-notes.yml`, `README.md`, `README.fa.md`):** Split `CHANGELOG.md` into player-facing `### Highlights` and developer `### Technical Changes`, wired `render_release_notes.py` into CI release/sync workflows, and rebuilt READMEs and official git tags.
 
 ---
 
