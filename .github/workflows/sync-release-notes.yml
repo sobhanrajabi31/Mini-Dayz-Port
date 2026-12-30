@@ -5,6 +5,7 @@ on:
     branches: [ main, master, 'stage/**' ]
     paths:
       - 'CHANGELOG.md'
+      - 'scripts/render_release_notes.py'
       - '.github/workflows/sync-release-notes.yml'
   workflow_dispatch:
 
@@ -29,23 +30,16 @@ jobs:
           for TAG in $TAGS; do
             VER="${TAG#v}"
             OUT="/tmp/relnotes/${TAG}.md"
-            awk -v ver="$VER" '
-              $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
-              found && /^## \[/ { exit }
-              found { print }
-            ' CHANGELOG.md > "$OUT"
-
-            if ! grep -q "^## \\[" "$OUT"; then
+            APK_NAME=$(gh release view "$TAG" --json assets --jq '.assets[0].name // ""' || true)
+            if ! python3 scripts/render_release_notes.py \
+              --changelog CHANGELOG.md \
+              --version "$VER" \
+              --tag "$TAG" \
+              --repo "${{ github.repository }}" \
+              --apk-name "$APK_NAME" \
+              --output "$OUT"; then
               echo "Skipping $TAG (no matching section in CHANGELOG.md)"
               continue
-            fi
-
-            # Trim trailing horizontal rules/blank lines before adding APK footer
-            sed -i -e :a -e '/^\s*$/{$d;N;ba' -e '}' -e '/^---$/{$d;N;ba' -e '}' "$OUT" || true
-
-            APK_NAME=$(gh release view "$TAG" --json assets --jq '.assets[0].name // ""' || true)
-            if [ -n "$APK_NAME" ]; then
-              printf '\n---\n**APK:** `%s`\n' "$APK_NAME" >> "$OUT"
             fi
 
             echo "Updating release notes for $TAG..."

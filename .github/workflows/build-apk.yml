@@ -99,29 +99,25 @@ jobs:
           BRANCH="${{ steps.meta.outputs.branch }}"
 
           if [ "$PRERELEASE" = "true" ]; then
-            {
-              echo "> **Test Pre-Release** · Branch: \`${BRANCH}\` · Commit: \`$(git rev-parse --short HEAD)\`"
-              echo ""
-            } > dist/release_notes.md
+            python3 scripts/render_release_notes.py \
+              --changelog CHANGELOG.md \
+              --version "$VERSION" \
+              --tag "${{ steps.meta.outputs.tag }}" \
+              --repo "${{ github.repository }}" \
+              --apk-name "${{ steps.meta.outputs.apk_name }}" \
+              --prerelease \
+              --branch "$BRANCH" \
+              --commit "$(git rev-parse --short HEAD)" \
+              --output dist/release_notes.md
           else
-            : > dist/release_notes.md
+            python3 scripts/render_release_notes.py \
+              --changelog CHANGELOG.md \
+              --version "$VERSION" \
+              --tag "${{ steps.meta.outputs.tag }}" \
+              --repo "${{ github.repository }}" \
+              --apk-name "${{ steps.meta.outputs.apk_name }}" \
+              --output dist/release_notes.md
           fi
-
-          awk -v ver="$VERSION" '
-            $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
-            found && /^## \[/ { exit }
-            found { print }
-          ' CHANGELOG.md >> dist/release_notes.md || true
-
-          if ! grep -q "^## \\[" dist/release_notes.md; then
-            {
-              echo "## Mini DAYZ Native Port ${{ steps.meta.outputs.tag }}"
-              echo ""
-              echo "**Commit:** $(git log -1 --pretty='%s (%h)')"
-            } >> dist/release_notes.md
-          fi
-          sed -i -e :a -e '/^\s*$/{$d;N;ba' -e '}' -e '/^---$/{$d;N;ba' -e '}' dist/release_notes.md || true
-          printf '\n---\n**APK:** `%s`\n' "${{ steps.meta.outputs.apk_name }}" >> dist/release_notes.md
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
